@@ -19,7 +19,7 @@ jobs:
   # is being reviewed. What the wrapper adds to that call — the pass-through — is
   # graded by tests/wrapper-inputs.test.ts, which the suite lane below runs.
   check:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@6b30bf0b365decfbe0d503cb8a6cd1b7d1305bab # v0.78.1
+    uses: gokayo43/dev-config/.github/workflows/check.yml@be253167d1b82de1949eacc16bc1eb9347dbd044 # v0.80.0
     with:
       # The contract wants the .env.example/.gitignore shape of a repo that has
       # an environment to document. This one has none to document: what it ships

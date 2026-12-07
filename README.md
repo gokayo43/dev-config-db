@@ -157,6 +157,7 @@ here**, where it runs against the server that consumer pinned.
 | `build-cache`                | `string`  |
 | `affected`                   | `boolean` |
 | `nightly`                    | `boolean` |
+| `static-timeout-minutes`     | `number`  |
 | `compose`                    | `boolean` |
 | `mutation-lane`              | `boolean` |
 | `mutation-floor`             | `string`  |
