@@ -21,15 +21,15 @@
   },
   "devDependencies": {
     "@gokayo43/dev-config": "github:gokayo43/dev-config#6b30bf0b365decfbe0d503cb8a6cd1b7d1305bab",
-    "@types/bun": "1.4.2",
-    "drizzle-orm": "0.45.2",
-    "knip": "6.38.0",
-    "lefthook": "2.1.12",
-    "mysql2": "3.24.4",
+    "@types/bun": "1.4.5",
+    "drizzle-orm": "0.45.4",
+    "knip": "6.49.0",
+    "lefthook": "2.2.4",
+    "mysql2": "3.25.0",
     "oxfmt": "0.67.0",
     "oxlint": "1.94.0",
     "oxlint-tsgolint": "7.0.2008"
   },
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.4.5",
   "lifecycle": "dev"
 }
