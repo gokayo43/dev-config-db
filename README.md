@@ -137,33 +137,34 @@ skips — **a live consumer that owns migrations should pass `upgrade-gate: true
 here**, where it runs against the server that consumer pinned.
 [docs/gates/db-upgrade.md](docs/gates/db-upgrade.md) is what it does.
 
-| Input                 | Type      |
-| --------------------- | --------- |
-| `build`               | `boolean` |
-| `affected`            | `boolean` |
-| `nightly`             | `boolean` |
-| `compose`             | `boolean` |
-| `mutation-lane`       | `boolean` |
-| `mutation-floor`      | `string`  |
-| `contract-exemptions` | `string`  |
-| `stack-allowlist`     | `string`  |
-| `data-jobs-external`  | `string`  |
-| `test-network`        | `string`  |
-| `test-suite-evidence` | `string`  |
-| `database`            | `string`  |
-| `database-image`      | `string`  |
-| `upgrade-gate`        | `boolean` |
-| `db-gate-evidence`    | `string`  |
-| `start-command`       | `string`  |
-| `health-url`          | `string`  |
-| `probe-command`       | `string`  |
-| `probe-timeout`       | `string`  |
-| `capacity-script`     | `string`  |
-| `capacity-path`       | `string`  |
-| `route-allowlist`     | `string`  |
-| `datetime-allowlist`  | `string`  |
+| Input                    | Type      |
+| ------------------------ | --------- |
+| `build`                  | `boolean` |
+| `affected`               | `boolean` |
+| `nightly`                | `boolean` |
+| `static-timeout-minutes` | `number`  |
+| `compose`                | `boolean` |
+| `mutation-lane`          | `boolean` |
+| `mutation-floor`         | `string`  |
+| `contract-exemptions`    | `string`  |
+| `stack-allowlist`        | `string`  |
+| `data-jobs-external`     | `string`  |
+| `test-network`           | `string`  |
+| `test-suite-evidence`    | `string`  |
+| `database`               | `string`  |
+| `database-image`         | `string`  |
+| `upgrade-gate`           | `boolean` |
+| `db-gate-evidence`       | `string`  |
+| `start-command`          | `string`  |
+| `health-url`             | `string`  |
+| `probe-command`          | `string`  |
+| `probe-timeout`          | `string`  |
+| `capacity-script`        | `string`  |
+| `capacity-path`          | `string`  |
+| `route-allowlist`        | `string`  |
+| `datetime-allowlist`     | `string`  |
 
-The first eleven are handed to dev-config's `check.yml` unchanged, so
+The first twelve are handed to dev-config's `check.yml` unchanged, so
 [its README](https://github.com/gokayo43/dev-config#ci) is the reference for
 what one does and for the conditions under which it refuses one. The inputs
 here carry no description of their own for that reason — a second copy of that
