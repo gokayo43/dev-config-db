@@ -36,17 +36,16 @@ on:
         default: 15
       runner:
         description: >-
-          The runner label of this workflow's own jobs as well as of every job of
-          dev-config's, read by all of them in one expression, so no run puts the
-          database job on one machine and the static gate on another. README's
-          "Where it runs" is what a machine of the caller's own has to provide.
+          Also the runner of this workflow's own jobs, which read it as
+          dev-config's jobs do, so no run puts the database job on one machine
+          and the static gate on another.
         type: string
         default: ""
       setup-command:
         description: >-
-          Run by dev-config's static job alone. This workflow's `refusals` and
-          `database` jobs do not run it: README's "Where it runs" says why, and
-          what extends it to the database job.
+          Run by dev-config's static job alone, never by this workflow's
+          `refusals` and `database` jobs. README's "Where it runs" says why,
+          and what would extend it to the database job.
         type: string
         default: ""
       compose:
@@ -186,7 +185,7 @@ permissions:
 
 jobs:
   static:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@743867260ce3c8fb02f6203d832af27f76fa7b38 # v0.81.1
+    uses: gokayo43/dev-config/.github/workflows/check.yml@33c8dbd9b09cb7eaa4ce3cba37db5d345e07f6c9 # v0.81.1
     with:
       build: ${{ inputs.build }}
       build-cache: ${{ inputs['build-cache'] }}
@@ -233,11 +232,6 @@ jobs:
   # by the database job's first step instead.
   refusals:
     if: inputs.database != 'external'
-    # The one expression every job here and in dev-config's check.yml reads, so
-    # a run never splits across the caller's runner and the fleet's. A label no
-    # runner carries queues the job until GitHub cancels it 24 hours later, a
-    # run that never started rather than one that failed naming the reason.
-    # README's "Where it runs" is what the runner has to provide.
     runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
     timeout-minutes: 5
     steps:
@@ -335,9 +329,6 @@ jobs:
 
   database:
     if: inputs.database == 'external'
-    # The refusals job's expression, for its reason. The caller's setup command
-    # does not run here: README's "Where it runs" says why and what would
-    # change that.
     runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
     timeout-minutes: 15
 
@@ -484,7 +475,7 @@ jobs:
       # their host-key lookup is made with, the second is where GitHub publishes
       # those keys, and neither is a fact a consumer of this workflow has an
       # answer to.
-      - uses: gokayo43/dev-config/.github/actions/install@d72d1298315119aa5f3ca05a7797a1e8c905d783 # v0.81.0
+      - uses: gokayo43/dev-config/.github/actions/install@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
@@ -494,7 +485,7 @@ jobs:
       # build has run. Without it such a repo is refused for declaring no
       # migrations, which is a false answer to the question this gate asks.
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@d72d1298315119aa5f3ca05a7797a1e8c905d783 # v0.81.0
+        uses: gokayo43/dev-config/.github/actions/build@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
         with:
           cache: ${{ inputs['build-cache'] }}
 

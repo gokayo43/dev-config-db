@@ -66,8 +66,8 @@ that has been improved says so at the line that improved it.
   wherever the step resolves a program by name, and the database as the server
   step's own output — docker assigns the port, so that value is one step later
   and still earlier than anything the graded repo runs. Every one of the three
-  is an expression a later step cannot rewrite, and the job's last step removes
-  the container the server step named — a composite action has no `post:`, so a
+  is an expression a later step cannot rewrite, and a step after every gate
+  removes the container the server step named — a composite action has no `post:`, so a
   server nobody takes down outlives the job on a runner that is not thrown
   away. It installs through **dev-config's own `install` action** rather than a
   `bun install` of its own, which is what lets one key serve both jobs —
@@ -121,6 +121,8 @@ that has been improved says so at the line that improved it.
     declared as dev-config declares it;
   - README's table and its refused list cover dev-config's input surface
     exactly;
+  - each of the wrapper's own jobs runs on the runner expression dev-config's
+    jobs share, and none of them reads `setup-command`;
   - the four carriers of the dev-config pin agree;
   - every action pin names a commit this repo carries, and one whose
     `.github/actions` is the tree here now;
@@ -251,6 +253,6 @@ reads as a run that never started — `README.md`'s "Where it runs" is what such
 a runner has to provide. Two things in dev-config's repo contract
 refuse a consumer of this workflow on facts that are about dev-config's own
 Postgres job rather than about the repo —
-[dev-config#65](https://github.com/gokayo43/dev-config/issues/65) carries both,
-and `README.md`'s call example carries the `ci-call` exemption that is the
-answer until it lands.
+[dev-config#65](https://github.com/gokayo43/dev-config/issues/65) asked for
+both and was closed as not planned, so `README.md`'s call example carries the
+`ci-call` exemption that answers them.

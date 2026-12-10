@@ -17,9 +17,10 @@ jobs:
   # repo's own check.yml beside it: a commit cannot pin its own SHA, and the
   # wrapper reaches dev-config by a pin that would be one commit behind whatever
   # is being reviewed. What the wrapper adds to that call — the pass-through — is
-  # graded by tests/wrapper-inputs.test.ts, which the suite lane below runs.
+  # graded by tests/wrapper-inputs.test.ts, which this call's test-suite gate
+  # runs.
   check:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@743867260ce3c8fb02f6203d832af27f76fa7b38 # v0.81.1
+    uses: gokayo43/dev-config/.github/workflows/check.yml@33c8dbd9b09cb7eaa4ce3cba37db5d345e07f6c9 # v0.81.1
     with:
       # The contract wants the .env.example/.gitignore shape of a repo that has
       # an environment to document. This one has none to document: what it ships
