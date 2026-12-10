@@ -34,6 +34,20 @@ on:
       static-timeout-minutes:
         type: number
         default: 15
+      runner:
+        description: >-
+          Also the runner of this workflow's own jobs, which read it as
+          dev-config's jobs do, so no run puts the database job on one machine
+          and the static gate on another.
+        type: string
+        default: ""
+      setup-command:
+        description: >-
+          Run by dev-config's static job alone, never by this workflow's
+          `refusals` and `database` jobs. README's "Where it runs" says why,
+          and what would extend it to the database job.
+        type: string
+        default: ""
       compose:
         type: boolean
         default: false
@@ -171,13 +185,15 @@ permissions:
 
 jobs:
   static:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@be253167d1b82de1949eacc16bc1eb9347dbd044 # v0.80.0
+    uses: gokayo43/dev-config/.github/workflows/check.yml@33c8dbd9b09cb7eaa4ce3cba37db5d345e07f6c9 # v0.81.1
     with:
       build: ${{ inputs.build }}
       build-cache: ${{ inputs['build-cache'] }}
       affected: ${{ inputs.affected }}
       nightly: ${{ inputs.nightly }}
       static-timeout-minutes: ${{ inputs['static-timeout-minutes'] }}
+      runner: ${{ inputs.runner }}
+      setup-command: ${{ inputs['setup-command'] }}
       compose: ${{ inputs.compose }}
       mutation-lane: ${{ inputs['mutation-lane'] }}
       mutation-floor: ${{ inputs['mutation-floor'] }}
@@ -216,11 +232,7 @@ jobs:
   # by the database job's first step instead.
   refusals:
     if: inputs.database != 'external'
-    # A consumer needs a runner carrying both labels. Without one the job queues
-    # and is cancelled 24 hours later, so what a consumer sees is a run that
-    # never started rather than one that failed naming the reason — README's
-    # "Where it runs" is the whole of what a runner has to provide.
-    runs-on: [self-hosted, linux]
+    runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
     timeout-minutes: 5
     steps:
       - env:
@@ -317,7 +329,7 @@ jobs:
 
   database:
     if: inputs.database == 'external'
-    runs-on: [self-hosted, linux]
+    runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
     timeout-minutes: 15
 
     # The database server is NOT here, and that is the one thing about this job
@@ -463,7 +475,7 @@ jobs:
       # their host-key lookup is made with, the second is where GitHub publishes
       # those keys, and neither is a fact a consumer of this workflow has an
       # answer to.
-      - uses: gokayo43/dev-config/.github/actions/install@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+      - uses: gokayo43/dev-config/.github/actions/install@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
@@ -473,7 +485,7 @@ jobs:
       # build has run. Without it such a repo is refused for declaring no
       # migrations, which is a false answer to the question this gate asks.
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@c8bde9d4bbc3315d2337aa815c71893871528b5d # v0.78.0
+        uses: gokayo43/dev-config/.github/actions/build@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
