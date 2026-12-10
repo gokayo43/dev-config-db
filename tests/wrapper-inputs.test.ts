@@ -599,6 +599,42 @@ test("this repo is gated by, and installs, the dev-config it hands its consumers
   );
 });
 
+/**
+ * The `runs-on` of each named job of a workflow, by job name: undefined where it
+ * is not one string, as a literal list of labels is not.
+ */
+function runnersOf(
+  { document }: Read,
+  jobs: readonly string[],
+): Record<string, string | undefined> {
+  return Object.fromEntries(
+    jobs.map((job) => [job, textAt(mapAt(mapAt(document, "jobs"), job), "runs-on")]),
+  );
+}
+
+/**
+ * One runner for every job of a run: the wrapper's own jobs read `runner` in
+ * the expression dev-config's jobs read it in, so a caller that names a runner
+ * never has its database job on the fleet's machine and its static gate on its
+ * own. The oracle is dev-config's file, whose jobs must agree among themselves
+ * first. The setup command is the static job's alone, by the design's choice,
+ * so no job here may read it.
+ */
+test("the wrapper's own jobs run where dev-config's do, and none of them runs the setup command", () => {
+  const theirs = new Set(
+    Object.values(runnersOf(upstream, Object.keys(mapAt(upstream.document, "jobs")))),
+  );
+  expect(theirs.size).toBe(1);
+  const [expression] = theirs;
+  expect(expression).toBeString();
+  const own = ownJobs(wrapper);
+
+  expect(own).not.toEqual([]);
+  expect(runnersOf(wrapper, own)).toEqual(Object.fromEntries(own.map((job) => [job, expression])));
+  const jobs = mapAt(wrapper.document, "jobs");
+  expect(own.filter((job) => reads(jobs[job], "inputs", "setup-command"))).toEqual([]);
+});
+
 /** Every pin of one action in a document, deduplicated: two steps naming one commit are one pin. */
 function pinsOf(read: Read, action: RegExp): string[] {
   return [...new Set(stringsIn(read.document).filter((text) => action.test(text)))];

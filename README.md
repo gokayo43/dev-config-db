@@ -28,14 +28,36 @@ run.
 
 ## Where it runs
 
-Every job that runs on a runner of its own declares `runs-on: [self-hosted,
-linux]`: `refusals` and `database` in `.github/workflows/check.yml`, and every
-job of dev-config's `check.yml`, which `static` and `ci.yml`'s `check` call.
-**A consumer needs a runner carrying both labels.** Without one its jobs queue
-and GitHub cancels them 24 hours later, so what a consumer sees is a run that
-never started rather than one that failed naming the reason.
+Every job that runs on a runner of its own runs on the one label the caller
+names in `runner`: `refusals` and `database` in `.github/workflows/check.yml`,
+and every job of dev-config's `check.yml`, which `static` calls with the same
+`runner`. Each reads it in one expression,
+`${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}`, so a run never
+puts the database job on one machine and the static gate on another. A caller
+that names none runs on the fleet's own runners, the two labels `self-hosted`
+and `linux`, and so does this repo's own `ci.yml`, which names none. The label
+is for an x64 Linux runner, since dev-config's gates download x64 Linux builds
+of their tools. **A consumer needs a runner carrying the label it names, or
+both labels when it names none.** Without one its jobs queue and GitHub cancels
+them 24 hours later, so what a consumer sees is a run that never started rather
+than one that failed naming the reason.
 
-What such a runner has to provide, beyond those two labels:
+A caller whose runner starts as an empty machine, such as a managed service's
+fresh VM per job, hands `setup-command` to dev-config's static job, which runs
+it just before installing the repo's dependencies, after every gate that reads
+the tree without running it, bounded at five minutes. dev-config refuses it
+without `runner`, and its README's
+[Where it runs](https://github.com/gokayo43/dev-config#where-it-runs) is the
+rest of its contract: it must be safe to run twice, and what it puts first on
+`PATH` is what every later gate runs. It runs in the static job only. This
+workflow's `refusals` and `database` jobs do not run it: the one caller that
+needs it, `nfp-elysia`, had its database job run green on a fresh managed
+machine without its suite's machine packages (2026-12-09), and running the
+command in a second job would add its install time to every run. **A caller
+whose migrator or app boot needs a machine package is the trigger to run it in
+the database job too.**
+
+What the runner has to provide, beyond its label:
 
 - **A docker daemon it can reach.** The server the database job grades is a
   container this workflow starts, and Redis is a service container beside it.
@@ -50,12 +72,20 @@ What such a runner has to provide, beyond those two labels:
   [docs/gates/test-suite.md](https://github.com/gokayo43/dev-config/blob/main/docs/gates/test-suite.md)
   says what the gate uses it for, what a runner without it gets, and what a
   machine that restricts user namespaces needs. No sudoers line is needed.
-- **Room for a workspace that is not discarded when the run ends.** What cleans
-  it is `actions/checkout` at the start of the next run.
+- **Room for a workspace that is not discarded when the run ends**, on the
+  fleet's runners, where what cleans it is `actions/checkout` at the start of the
+  next run. That the workspace and the runner's caches outlive the run holds
+  there only. A caller that names a fresh machine per job gives up what they
+  buy, and nothing refuses it: dev-config's `build-cache` keeps its store in the
+  runner's tool cache, so every run builds cold and warns that the store is
+  missing, and Bun's install cache starts empty, so every install, the database
+  job's included, downloads every package.
 
-Three things follow from that machine being shared and persistent rather than a
-fresh cloud VM. Two of its jobs overlapping on one docker daemon is the ordinary
-case, not the corner one, and nothing in the database job may assume otherwise:
+Three things follow from the fleet's machines being shared and persistent, and
+the database job keeps all three on any runner, since a runner the caller names
+may be shared too. Two of its jobs overlapping on one docker daemon is the
+ordinary case there, not the corner one, and nothing in the database job may
+assume otherwise:
 
 - **Nothing publishes on a fixed host port, and nothing publishes on
   `0.0.0.0`.** Redis is `ports: ["127.0.0.1::6379"]` with the assignment read
@@ -158,6 +188,8 @@ here**, where it runs against the server that consumer pinned.
 | `affected`                   | `boolean` |
 | `nightly`                    | `boolean` |
 | `static-timeout-minutes`     | `number`  |
+| `runner`                     | `string`  |
+| `setup-command`              | `string`  |
 | `compose`                    | `boolean` |
 | `mutation-lane`              | `boolean` |
 | `mutation-floor`             | `string`  |

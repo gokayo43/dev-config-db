@@ -245,9 +245,10 @@ bun test
 ## Adoption
 
 `wmstcs` and `nfp-elysia` call this workflow. A consumer also needs a runner
-carrying `self-hosted` and `linux`: without one its jobs queue and are cancelled
-24 hours later, which reads as a run that never started — `README.md`'s "Where
-it runs" is what such a runner has to provide. Two things in dev-config's repo contract
+carrying the label it passes as `runner`, or `self-hosted` and `linux` when it
+passes none: without one its jobs queue and are cancelled 24 hours later, which
+reads as a run that never started — `README.md`'s "Where it runs" is what such
+a runner has to provide. Two things in dev-config's repo contract
 refuse a consumer of this workflow on facts that are about dev-config's own
 Postgres job rather than about the repo —
 [dev-config#65](https://github.com/gokayo43/dev-config/issues/65) carries both,
