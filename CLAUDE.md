@@ -126,8 +126,9 @@ that has been improved says so at the line that improved it.
   in it is a consumer's input handed on — only one job calls that workflow at
   all, what the README
   tables and what it says is refused cover dev-config's input surface exactly,
-  the four carriers of the dev-config pin agree, every action pin names a commit
-  this repo carries AND one whose `.github/actions` is the tree here now, every
+  the four carriers of the dev-config pin agree, each of the wrapper's own jobs
+  runs on the one `runs-on` expression every job of dev-config's file uses and
+  none reads `setup-command`, every action pin names a commit this repo carries AND one whose `.github/actions` is the tree here now, every
   step taking a server image is handed the caller's one input, and no service
   image is an expression — which is the rule that decided the server is a step.
   `refusals.test.ts` runs the wrapper's own `run:` block — extracted from the
@@ -244,13 +245,13 @@ bun test
 
 ## Adoption
 
-`wmstcs` calls this workflow; `nfp-elysia` has no CI workflow at all yet and
-needs the fleet scaffold before the wrapper is worth pointing at. A consumer
-also needs a runner carrying `self-hosted` and `linux`: without one its jobs
-queue and are cancelled 24 hours later, which reads as a run that never started
-— `README.md`'s "Where it runs" is what such a runner has to provide. Two things in dev-config's repo contract
-refuse a consumer of this workflow on facts that are about dev-config's own
-Postgres job rather than about the repo —
-[dev-config#65](https://github.com/gokayo43/dev-config/issues/65) carries both,
-and `README.md`'s call example carries the `ci-call` exemption that is the
-answer until it lands.
+`wmstcs` calls this workflow, and `nfp-elysia`'s merge gate calls the
+`maint/static-timeout` line of it. A consumer also needs a runner carrying the
+label its `runner` input names, or `self-hosted` and `linux` when it names none:
+without one its jobs queue and are cancelled 24 hours later, which reads as a
+run that never started — `README.md`'s "Where it runs" is what such a runner has
+to provide. Two things in dev-config's repo contract refuse a consumer of this
+workflow on facts that are about dev-config's own Postgres job rather than about
+the repo. [dev-config#65](https://github.com/gokayo43/dev-config/issues/65)
+asked for the contract to see this workflow and was closed as not planned, so
+the `ci-call` exemption in `README.md`'s call example is the answer.

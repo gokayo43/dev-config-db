@@ -17,9 +17,10 @@ jobs:
   # repo's own check.yml beside it: a commit cannot pin its own SHA, and the
   # wrapper reaches dev-config by a pin that would be one commit behind whatever
   # is being reviewed. What the wrapper adds to that call — the pass-through — is
-  # graded by tests/wrapper-inputs.test.ts, which the suite lane below runs.
+  # graded by tests/wrapper-inputs.test.ts, which this call's test-suite gate
+  # runs.
   check:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@eb1fdfdf53ac0b85927bff525b82962b772b1244 # v0.69.2
+    uses: gokayo43/dev-config/.github/workflows/check.yml@dcc7876f18c2063fbd45eb2af505926e0b49e938 # v0.69.3
     with:
       # The contract wants the .env.example/.gitignore shape of a repo that has
       # an environment to document. This one has none to document: what it ships
@@ -39,11 +40,11 @@ jobs:
   # repo pins. A bun test cannot fetch a binary — the suite's lane has no
   # business doing so — and "it runs inside k6" is why the linter and knip skip
   # that file, which is not a reason for nothing to have executed it.
-  # The runner every job in this repo and in the workflow beside it declares —
-  # README's "Where it runs". Nothing here is an exception: what this job
-  # asserts is which branches of the shipped script ran and which routes its
-  # stub server was asked for, so a box that is also serving something else
-  # moves no assertion in it.
+  # The fleet's runner, which every job of the workflow beside it runs on when
+  # its caller names none — README's "Where it runs". Nothing here is an
+  # exception: what this job asserts is which branches of the shipped script
+  # ran and which routes its stub server was asked for, so a box that is also
+  # serving something else moves no assertion in it.
   ramp-script:
     runs-on: [self-hosted, linux]
     timeout-minutes: 10

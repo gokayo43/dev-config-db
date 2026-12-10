@@ -481,6 +481,31 @@ test("nothing in the call is this workflow answering for its consumer", () => {
   expect(forwarded(wrapper, "check.yml", "inputs").map(([key]) => key)).toContain("database");
 });
 
+/**
+ * One runner for every job of a run: the wrapper's own jobs read `runner` in
+ * the expression dev-config's jobs read it in, so a caller that names a runner
+ * never has its database job on the fleet's machine and its static gate on its
+ * own. The oracle is dev-config's file, whose jobs must agree among themselves
+ * first. The setup command is the static job's alone, by the design's choice,
+ * so no job here may read it, and both values reach the call.
+ */
+test("the wrapper's own jobs run where dev-config's do, and none of them runs the setup command", () => {
+  const theirs = new Set(
+    Object.values(mapAt(upstream.document, "jobs")).map((job) => textAt(job, "runs-on")),
+  );
+  expect(theirs.size).toBe(1);
+  const [expression] = theirs;
+  expect(expression).toBeString();
+  const own = ownJobs(wrapper);
+
+  expect(own).not.toEqual([]);
+  expect(own.map((job) => textAt(job, "runs-on"))).toEqual(own.map(() => expression));
+  expect(own.filter((job) => reads(job, "inputs", "setup-command"))).toEqual([]);
+  const forwards = forwarded(wrapper, "check.yml", "inputs");
+  expect(forwards).toContainEqual(["runner", "runner"]);
+  expect(forwards).toContainEqual(["setup-command", "setup-command"]);
+});
+
 test("this repo is gated by, and installs, the dev-config it hands its consumers", async () => {
   const pinned = captured(CHECK_CALL.exec(call(wrapper, "check.yml").uses)?.[1], "CHECK_CALL");
   expect(captured(CHECK_CALL.exec(call(ci, "ci.yml").uses)?.[1], "CHECK_CALL")).toBe(pinned);

@@ -28,26 +28,48 @@ run.
 
 ## Where it runs
 
-Every job in `.github/workflows/check.yml` and in this repo's own `ci.yml`
-declares `runs-on: [self-hosted, linux]`, which is dev-config's own spelling of
-the same thing. **A consumer needs a runner carrying both labels.** Without one
-its jobs queue and GitHub cancels them 24 hours later, so what a consumer sees
-is a run that never started rather than one that failed naming the reason.
+Every job in `.github/workflows/check.yml` runs where the caller's `runner`
+input says: the one label it names, or, when it names none, the two labels the
+fleet's own runners carry, `self-hosted` and `linux`, which is also what this
+repo's own `ci.yml` declares. The wrapper hands `runner` to dev-config's
+`static` call and reads it in its own `refusals` and `database` jobs, so no run
+has one job on the caller's runner and another on the fleet's. **A label no
+runner carries queues the jobs** until GitHub cancels them 24 hours later, so
+what a consumer sees is a run that never started rather than one that failed
+naming the reason.
 
-What such a runner has to provide, beyond those two labels:
+What `runner` and `setup-command` mean for the `static` job, what a runner the
+caller names gives up and what the job's credentials then reach, is
+[dev-config's README, "Where it runs"](https://github.com/gokayo43/dev-config/blob/v0.69.3/README.md#where-it-runs).
+What this workflow adds to it:
 
-- **A docker daemon it can reach.** The server the database job grades is a
-  container this workflow starts, and Redis is a service container beside it.
-- **Passwordless `sudo`**, for dev-config's test-suite gate inside the `static`
-  job — their
-  [docs/gates/test-suite.md](https://github.com/gokayo43/dev-config/blob/main/docs/gates/test-suite.md)
-  is what it is for and what a runner without it gets.
-- **Room for a workspace that is not discarded when the run ends.** What cleans
-  it is `actions/checkout` at the start of the next run.
+- **A docker daemon the runner can reach.** The server the database job grades
+  is a container this workflow starts, and Redis is a service container beside
+  it.
+- **An x64 Linux runner**, on any label: the database job's k6 is an x64 Linux
+  download, as dev-config's gates' tools are.
+- **Passwordless `sudo` only for a sealed suite.** dev-config's test-suite gate
+  runs the suite in a network namespace through `sudo`; a caller that sets
+  `test-network` runs it unsealed and needs none.
+  [Their docs/gates/test-suite.md](https://github.com/gokayo43/dev-config/blob/v0.69.3/docs/gates/test-suite.md)
+  is what the seal is for.
+- **On a persistent runner, room for a workspace that is not discarded when the
+  run ends.** What cleans it is `actions/checkout` at the start of the next run.
+- **The `git-ssh-key` secret reaches the database job too**, which installs
+  through the same action of dev-config's, so a runner the caller names holds
+  it in both jobs.
 
-Three things follow from that machine being shared and persistent rather than a
-fresh cloud VM. Two of its jobs overlapping on one docker daemon is the ordinary
-case, not the corner one, and nothing in the database job may assume otherwise:
+`setup-command` runs in the `static` job only, never in this workflow's
+`refusals` or `database` job. The one caller that needs it, `nfp-elysia`, ran
+its database job green on a fresh machine without the packages its suite needs,
+and a second job running the command would add its install time to every run.
+**A caller whose migrator or app boot needs a machine package is the trigger to
+run it in the database job too.**
+
+Three things follow from the fleet's runner being shared and persistent, and
+the database job keeps them on any runner. Two of its jobs overlapping on one
+docker daemon is the ordinary case, not the corner one, and nothing in the
+database job may assume otherwise:
 
 - **Nothing publishes on a fixed host port, and nothing publishes on
   `0.0.0.0`.** Redis is `ports: ["127.0.0.1::6379"]` with the assignment read
@@ -127,8 +149,9 @@ rather than a service container.
 `ci-call` is part of the call rather than a shortcut: dev-config's repo contract
 asks a repo to call **dev-config's** `check.yml` at a pinned SHA, and a repo
 pointing at this workflow has that call one level down where the contract cannot
-read it. [dev-config#65](https://github.com/gokayo43/dev-config/issues/65) is
-where teaching the contract to see this workflow is argued.
+read it. [dev-config#65](https://github.com/gokayo43/dev-config/issues/65) asked
+for the contract to see this workflow and was closed as not planned, so
+`ci-call` stays part of the call.
 
 `ci-call` waives two rules of theirs, not one: that the CI workflow calls their
 `check.yml`, and that a repo declaring `lifecycle: "live"` asks its call for
@@ -143,6 +166,8 @@ here**, where it runs against the server that consumer pinned.
 | `affected`               | `boolean` |
 | `nightly`                | `boolean` |
 | `static-timeout-minutes` | `number`  |
+| `runner`                 | `string`  |
+| `setup-command`          | `string`  |
 | `compose`                | `boolean` |
 | `mutation-lane`          | `boolean` |
 | `mutation-floor`         | `string`  |
@@ -164,12 +189,14 @@ here**, where it runs against the server that consumer pinned.
 | `route-allowlist`        | `string`  |
 | `datetime-allowlist`     | `string`  |
 
-The first twelve are handed to dev-config's `check.yml` unchanged, so
+The first fourteen are handed to dev-config's `check.yml` unchanged, so
 [its README](https://github.com/gokayo43/dev-config#ci) is the reference for
 what one does and for the conditions under which it refuses one. The inputs
 here carry no description of their own for that reason — a second copy of that
-prose is a copy that drifts — and the one exception says what dev-config
-cannot: that a consumer of this workflow owes `ci-call`.
+prose is a copy that drifts — and the three exceptions say what dev-config
+cannot: that a consumer of this workflow owes `ci-call`, that `runner` also
+places this workflow's own jobs, and that `setup-command` reaches the `static`
+job alone.
 
 The other twelve drive this workflow's own job and reach dev-config's
 `check.yml` under no name at all — `database` is the exception among them, since
@@ -271,7 +298,7 @@ as a **matrix** gives each leg its own, and keeps it distinct from
 
 | Job                 | What it runs                                                                                                                                                                                                                                                                                                                                                                                                                                            | Status                                                             |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `refusals`          | the one rule this workflow adds rather than delegates: a call asking for an input aimed at a database job, without that job, is refused rather than ignored                                                                                                                                                                                                                                                                                             | shipped                                                            |
+| `refusals`          | the three rules this workflow adds rather than delegates: a call asking for an input aimed at the database job, without that job, is refused rather than ignored; `database: postgres` is refused, since a Postgres repo calls dev-config directly; and `probe-timeout` is refused without `probe-command`                                                                                                                                              | shipped                                                            |
 | `static`            | dev-config's `check.yml` with the caller's `database` handed on: the secret scan, the repo contract, the stack denylist, the workflow lint, suppression hygiene, shell scripts, `format:check` / `lint` / `typecheck` / `knip`, the test suite, and — each where the caller asks for it — the compose lint and the mutation lane                                                                                                                        | shipped                                                            |
 | `database`          | the server the consumer pinned, started and answering — [docs/gates/db-server.md](docs/gates/db-server.md) — then the repo's `db:migrate` onto an empty database on it, twice, compared as normalized schema dumps — [docs/gates/db-replay.md](docs/gates/db-replay.md) — and then, against that database, the app booted, the repo's own probe run, and a k6 ramp with the route-coverage floor — [docs/gates/db-serving.md](docs/gates/db-serving.md) | shipped                                                            |
 | upgrade path        | a step of `database` where the caller asks for it: the base ref's migrations replayed into a database of the gate's own, this branch's applied on top, and the schema compared with the fresh replay's — [docs/gates/db-upgrade.md](docs/gates/db-upgrade.md)                                                                                                                                                                                           | shipped                                                            |

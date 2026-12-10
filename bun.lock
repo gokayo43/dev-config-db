@@ -5,7 +5,7 @@
     "": {
       "name": "dev-config-db",
       "devDependencies": {
-        "@gokayo43/dev-config": "github:gokayo43/dev-config#eb1fdfdf53ac0b85927bff525b82962b772b1244",
+        "@gokayo43/dev-config": "github:gokayo43/dev-config#dcc7876f18c2063fbd45eb2af505926e0b49e938",
         "@types/bun": "1.4.2",
         "drizzle-orm": "0.45.2",
         "knip": "6.35.1",
@@ -25,7 +25,7 @@
 
     "@emnapi/wasi-threads": ["@emnapi/wasi-threads@1.2.2", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-c95qOXkHdydNKhscBTebqEC1CVAZpyqOfVfBzQ1qgzyl3gfeldUjIggDbIZgDKsHLgnsM+igH7TJ/eAasaVuMA=="],
 
-    "@gokayo43/dev-config": ["@gokayo43/dev-config@github:gokayo43/dev-config#eb1fdfd", { "peerDependencies": { "@playwright/test": ">=1.62", "@shadcn/lint": ">=0.2", "effect": ">=3.22 <4", "eslint-import-resolver-typescript": ">=4", "eslint-plugin-boundaries": ">=7", "fast-check": ">=4", "knip": ">=6", "oxfmt": ">=0.63", "oxlint": ">=1.80", "oxlint-tsgolint": ">=7", "typescript": ">=7" }, "optionalPeers": ["@playwright/test", "@shadcn/lint", "effect", "eslint-import-resolver-typescript", "eslint-plugin-boundaries", "fast-check", "knip", "oxfmt", "oxlint", "oxlint-tsgolint", "typescript"], "hasInstallScript": true, "bin": { "dev-server": "./dev-server.ts" } }, "gokayo43-dev-config-eb1fdfd", "sha512-bDADMSsPV/KPw8Ac94PWP0MS7AIt/95M0SFjiGB7RN1hIkOHAb3K/0J0VcwaDIjnuxk/0ttfdkrzKRrfdRmVPA=="],
+    "@gokayo43/dev-config": ["@gokayo43/dev-config@github:gokayo43/dev-config#dcc7876", { "peerDependencies": { "@playwright/test": ">=1.62", "@shadcn/lint": ">=0.2", "effect": ">=3.22 <4", "eslint-import-resolver-typescript": ">=4", "eslint-plugin-boundaries": ">=7", "fast-check": ">=4", "knip": ">=6", "oxfmt": ">=0.63", "oxlint": ">=1.80", "oxlint-tsgolint": ">=7", "typescript": ">=7" }, "optionalPeers": ["@playwright/test", "@shadcn/lint", "effect", "eslint-import-resolver-typescript", "eslint-plugin-boundaries", "fast-check", "knip", "oxfmt", "oxlint", "oxlint-tsgolint", "typescript"], "hasInstallScript": true, "bin": { "dev-server": "./dev-server.ts" } }, "gokayo43-dev-config-dcc7876", "sha512-J7FCr3JLMBwZVup98XiYwQVpgU1RNg9OqJ23PkxFIcA0DaTAzJVg/9x5b4Zwh20tZ3rCOYoo/ZKK8DbMhLBz6A=="],
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.2.3", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || ^2.0.0-alpha.4", "@emnapi/runtime": "^1.7.1 || ^2.0.0-alpha.4" } }, "sha512-UMduMbqO5s5zF2NkNacMT/yK5Y5QiKvWr2+50bzIIxFDwVJ2h49b+oyjaCGPhJxd2/gC2x39EHv/gHVuu36x2Q=="],
 

@@ -31,6 +31,20 @@ on:
       static-timeout-minutes:
         type: number
         default: 15
+      runner:
+        description: >-
+          Also the runner this workflow's own `refusals` and `database` jobs run
+          on, so that no run has one job on the caller's runner and another on
+          the fleet's.
+        type: string
+        default: ""
+      setup-command:
+        description: >-
+          Runs in dev-config's static job only, never in this workflow's
+          `database` job: README's "Where it runs" says why and when that
+          changes.
+        type: string
+        default: ""
       compose:
         type: boolean
         default: false
@@ -163,12 +177,14 @@ permissions:
 
 jobs:
   static:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@eb1fdfdf53ac0b85927bff525b82962b772b1244 # v0.69.2
+    uses: gokayo43/dev-config/.github/workflows/check.yml@dcc7876f18c2063fbd45eb2af505926e0b49e938 # v0.69.3
     with:
       build: ${{ inputs.build }}
       affected: ${{ inputs.affected }}
       nightly: ${{ inputs.nightly }}
       static-timeout-minutes: ${{ inputs['static-timeout-minutes'] }}
+      runner: ${{ inputs.runner }}
+      setup-command: ${{ inputs['setup-command'] }}
       compose: ${{ inputs.compose }}
       mutation-lane: ${{ inputs['mutation-lane'] }}
       mutation-floor: ${{ inputs['mutation-floor'] }}
@@ -199,11 +215,11 @@ jobs:
   # what the body tests is a second statement of one rule, and the half that
   # gets forgotten is the guard. The body is the rule.
   refusals:
-    # A consumer needs a runner carrying both labels. Without one the job queues
-    # and is cancelled 24 hours later, so what a consumer sees is a run that
-    # never started rather than one that failed naming the reason — README's
-    # "Where it runs" is the whole of what a runner has to provide.
-    runs-on: [self-hosted, linux]
+    # A label no runner carries queues the job until GitHub cancels it 24 hours
+    # later, so what a consumer sees is a run that never started rather than
+    # one that failed naming the reason — README's "Where it runs" is the whole
+    # of what a runner has to provide.
+    runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
     timeout-minutes: 5
     steps:
       - env:
@@ -311,7 +327,7 @@ jobs:
 
   database:
     if: inputs.database == 'external'
-    runs-on: [self-hosted, linux]
+    runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
     timeout-minutes: 15
 
     # The database server is NOT here, and that is the one thing about this job
@@ -630,6 +646,7 @@ jobs:
         if: ${{ always() }}
         env:
           CONTAINER: ${{ steps.server.outputs.container }}
+          PATH: ${{ steps.pinned.outputs.path }}
         run: |
           set -euo pipefail
           # Empty when the server step never ran — a checkout that failed, a
