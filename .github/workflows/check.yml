@@ -492,8 +492,8 @@ jobs:
       # By full path and SHA rather than `./`: inside a called workflow a
       # relative `uses:` resolves against the CALLER's checkout, where this
       # repo's actions are not. The consequence is that the action and the
-      # workflow pinning it are two commits — this repo's release contract, in
-      # CLAUDE.md under "Releasing an action".
+      # workflow pinning it are two commits — this repo's release rule, in
+      # CLAUDE.md.
       #
       # The same image the step above started the server from, because the dump
       # client comes out of it: a schema rendered by one build of one product
@@ -524,7 +524,7 @@ jobs:
       # After the replay and never before it: this gate grades the catalogue the
       # migrations produced, so it needs the schema that step builds rather than
       # one written by hand. Its own pin, because an action and the workflow
-      # pinning it are two commits — CLAUDE.md, "Releasing an action".
+      # pinning it are two commits — CLAUDE.md's release rule.
       - uses: gokayo43/dev-config-db/.github/actions/db-datetime@4a5bdd2b3a1c900a260d6792501bd87939d2a0f7
         with:
           datetime-allowlist: ${{ inputs['datetime-allowlist'] }}
