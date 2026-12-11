@@ -14,4 +14,4 @@ This file holds only what reading the repo cannot tell you. How something works 
 
 ## Traps
 
-- Renovate moves the dev-config pin in `package.json` by digest against dev-config's default branch and in the workflows by tag, so a bump raised while dev-config's `main` is ahead of its latest tag arrives with the four carriers disagreeing and the suite fails. Point all four at the tagged commit by hand.
+- Renovate moves the dev-config pin in `package.json` by digest against dev-config's default branch and in the workflows by tag, so a bump raised while dev-config's `main` is ahead of its latest tag arrives with the four carriers of dev-config's workflow commit disagreeing and the suite fails. Point all four at the tagged commit by hand: `check.yml`'s call to dev-config's `check.yml`, `ci.yml`'s call, `package.json` and `bun.lock`. The dev-config action pins in `check.yml` (`install`, `build`) stay on dev-config's actions release.
