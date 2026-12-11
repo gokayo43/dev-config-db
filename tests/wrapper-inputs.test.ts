@@ -731,7 +731,7 @@ async function actionsTree(commit: string): Promise<string> {
  * directory each pin owns.
  *
  * A commit cannot name itself, so the pin is one commit behind by design —
- * CLAUDE.md, "Releasing an action". Trees are what that costs nothing: the
+ * CLAUDE.md's release rule. Trees are what that costs nothing: the
  * re-pinning commit touches the workflow and leaves this tree alone.
  */
 test("every action the wrapper pins ships the actions this repo has now", async () => {

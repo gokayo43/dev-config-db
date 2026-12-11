@@ -45,7 +45,7 @@ function stepsOf(document: Foreign): Foreign[] {
  * Read off every string in the action rather than off `env:` alone. An `env:`
  * block is where these paths are written today, and a guard that only knew that
  * would go quiet the first time a step wrote one into its own `run:` — which is
- * exactly the claim CLAUDE.md makes for this test.
+ * exactly the file this test exists to catch.
  */
 function runnerFiles(document: Foreign | readonly Foreign[]): string[] {
   return [
