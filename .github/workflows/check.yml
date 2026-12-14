@@ -185,7 +185,7 @@ permissions:
 
 jobs:
   static:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@33c8dbd9b09cb7eaa4ce3cba37db5d345e07f6c9 # v0.81.1
+    uses: gokayo43/dev-config/.github/workflows/check.yml@2e76d6917e9ac21762047d827819aa6d9da0a8f9 # v0.82.1
     with:
       build: ${{ inputs.build }}
       build-cache: ${{ inputs['build-cache'] }}
@@ -475,7 +475,7 @@ jobs:
       # their host-key lookup is made with, the second is where GitHub publishes
       # those keys, and neither is a fact a consumer of this workflow has an
       # answer to.
-      - uses: gokayo43/dev-config/.github/actions/install@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+      - uses: gokayo43/dev-config/.github/actions/install@2e76d6917e9ac21762047d827819aa6d9da0a8f9 # v0.82.1
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
@@ -485,7 +485,7 @@ jobs:
       # build has run. Without it such a repo is refused for declaring no
       # migrations, which is a false answer to the question this gate asks.
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@d54a3bdeed3c4e480a810860e645ee4418eec187 # v0.81.0
+        uses: gokayo43/dev-config/.github/actions/build@2e76d6917e9ac21762047d827819aa6d9da0a8f9 # v0.82.1
         with:
           cache: ${{ inputs['build-cache'] }}
 
