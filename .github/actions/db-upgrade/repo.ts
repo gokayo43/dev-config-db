@@ -30,7 +30,8 @@ export interface Ran {
  * answer — a path that is not tracked, a lineage the base ref did not carry —
  * and the callers that cannot go on without an answer say so themselves.
  *
- * dev-config's, verbatim.
+ * dev-config's, without the `stdin` and `env` options theirs also takes, which
+ * nothing here passes.
  */
 export async function git(cwd: string, args: readonly string[]): Promise<Ran> {
   const proc = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "ignore" });
@@ -120,7 +121,8 @@ const NEVER = ":(exclude,glob)**/node_modules/**";
  * filter is the other half of that — `--cached` still lists a file deleted from
  * the worktree.
  *
- * dev-config's, verbatim.
+ * dev-config's, with their `listed` helper written out in it and their
+ * `NOT_A_DEPENDENCY` under the name `NEVER`.
  */
 export async function repoFiles(root: string, pathspecs: readonly string[]): Promise<string[]> {
   const listing = await git(root, [
