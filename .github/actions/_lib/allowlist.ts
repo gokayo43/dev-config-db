@@ -6,9 +6,9 @@
  * `.github/actions/_lib/gate.ts` at the pinned SHA** — `REASON`, `entriesIn`,
  * `Allowlist`, `allowlistFrom` and `deadEntries`, theirs with the one delta
  * named below. It is a copy for the reason `annotations.ts` gives at length:
- * an action runs from a checkout with no `node_modules` above it, and
- * `.github/` sits outside dev-config's `files` allowlist, so there is no import
- * that reaches the original. dev-config#69 is where publishing it in a
+ * an action runs from a checkout with no `node_modules` above it, and no
+ * `exports` entry of dev-config's names `gate.ts`, so there is no import that
+ * reaches the original. dev-config#69 is where publishing it in a
  * reachable form is argued, and CLAUDE.md's "It only adds" rule carries the
  * carve-out that lets this file exist. A bug fixed there is a bug still here
  * until somebody carries it over.

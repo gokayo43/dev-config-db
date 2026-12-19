@@ -6,8 +6,8 @@
  * **Checked-in copies of dev-config's `_lib/gate.ts` at the pinned SHA**, not
  * independent work: `git`, `baseRevision` and `repoFiles` are theirs, with the
  * deltas named below. An action runs from a checkout with no `node_modules`
- * above it and `.github/` sits outside dev-config's `files` allowlist, so there
- * is no import that reaches them — CLAUDE.md's "It only adds" rule carries the
+ * above it and no `exports` entry of dev-config's names `gate.ts`, so there is
+ * no import that reaches them — CLAUDE.md's "It only adds" rule carries the
  * carve-out, and dev-config#69 is where ending it is argued. A bug fixed there
  * is a bug still here until somebody carries it over.
  *
@@ -30,7 +30,8 @@ export interface Ran {
  * answer — a path that is not tracked, a lineage the base ref did not carry —
  * and the callers that cannot go on without an answer say so themselves.
  *
- * dev-config's, verbatim.
+ * dev-config's, without the `stdin` and `env` options theirs also takes, which
+ * nothing here passes.
  */
 export async function git(cwd: string, args: readonly string[]): Promise<Ran> {
   const proc = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "ignore" });
@@ -38,7 +39,14 @@ export async function git(cwd: string, args: readonly string[]): Promise<Ran> {
   return { ok: (await proc.exited) === 0, stdout };
 }
 
-/** What the run knows about where it came from, which is all a base ref can be derived from. */
+/**
+ * What the run knows about where it came from, which is all a base ref can be derived from.
+ *
+ * dev-config's CI variant alone. Their `Event` also has `{ commit }`, a run in a
+ * checkout, which their `duplicate-code` command makes and `baseRevision` meets
+ * with a merge base against that commit. This gate runs only in a workflow, so
+ * that variant and its branch are left out.
+ */
 export interface Event {
   /** `github.base_ref`: the branch a pull request targets, empty off one. */
   readonly baseRef: string;
@@ -113,7 +121,8 @@ const NEVER = ":(exclude,glob)**/node_modules/**";
  * filter is the other half of that — `--cached` still lists a file deleted from
  * the worktree.
  *
- * dev-config's, verbatim.
+ * dev-config's, with their `listed` helper written out in it and their
+ * `NOT_A_DEPENDENCY` under the name `NEVER`.
  */
 export async function repoFiles(root: string, pathspecs: readonly string[]): Promise<string[]> {
   const listing = await git(root, [

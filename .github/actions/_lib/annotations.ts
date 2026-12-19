@@ -11,12 +11,14 @@
 // `required` are theirs verbatim; `commanded`, `publish` and `entry` are theirs
 // with the deltas named below. It is a copy because there is no import that
 // could reach the original: an action runs from a checkout with no node_modules
-// above it, and `.github/` sits outside dev-config's `files` allowlist, so the
-// only copy on disk anywhere is in a consuming repo's workspace rather than in
-// the action's. dev-config#69 is where publishing it in a reachable form is
-// argued; CLAUDE.md's "It only adds" rule carries the carve-out that lets this
-// file exist. A bug fixed there is a bug still here until somebody carries it
-// over — and one of them has already been fixed here and not there, see `entry`.
+// above it, so the only copy on disk anywhere is in a consuming repo's
+// workspace rather than in the action's, and no `exports` entry of dev-config's
+// names the file even there. Its package's `files` carries `gate.ts` only so
+// that its `duplicate-code` command can run it. dev-config#69 is where
+// publishing it in a reachable form is argued; CLAUDE.md's "It only adds" rule
+// carries the carve-out that lets this file exist. A bug fixed there is a bug
+// still here until somebody carries it over — and one of them has already been
+// fixed here and not there, see `entry`.
 //
 // Deltas from upstream, all deliberate:
 //   * `Verdict.problems` is `readonly string[]` rather than their `Problem[]`.

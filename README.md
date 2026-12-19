@@ -5,9 +5,11 @@ The MySQL-family extension of
 workflow: a consuming repo calls it instead of dev-config's `check.yml` and gets
 that gate unchanged, plus the database job a MariaDB or MySQL 8 repo needs.
 
-Nothing here is a copy of dev-config. The static half is a call into it, pinned
-by commit SHA, so a gate lands here when the pin moves and never because a fork
-drifted.
+The static half is a call into dev-config, pinned by commit SHA, so a gate lands
+here when the pin moves and never because a fork drifted. The one exception is
+the gate library under `.github/actions/`: an action cannot import the
+dev-config this repo installs, so the files whose headers say so are copies of
+dev-config's code at the pinned SHA, carried across by hand.
 
 ## Scope
 
@@ -39,9 +41,9 @@ Without one its jobs queue and GitHub cancels them 24 hours later, so what a
 consumer sees is a run that never started rather than one that failed naming the
 reason. dev-config's README,
 [Where it runs](https://github.com/gokayo43/dev-config#where-it-runs), is the
-contract of `runner` and of `setup-command`: what a named runner must be, what
-the setup command may do and when it is refused, and what a fresh machine per
-job gives up.
+contract of `runner`, `setup-command` and `seal-setup`: what a named runner
+must be, what the two setups may do and when each is refused, and what a fresh
+machine per job gives up.
 
 `setup-command` runs in dev-config's static job only. This workflow's `refusals`
 and `database` jobs do not run it: the one caller that needs it, `nfp-elysia`,
@@ -67,7 +69,11 @@ What the runner has to provide, beyond its label:
   test-suite gate inside the `static` job. Their
   [docs/gates/test-suite.md](https://github.com/gokayo43/dev-config/blob/main/docs/gates/test-suite.md)
   says what the gate uses it for, what a runner without it gets, and what a
-  machine that restricts user namespaces needs. No sudoers line is needed.
+  machine that restricts user namespaces needs. Running the seal needs no
+  sudoers line. On a machine of the caller's own with passwordless sudo and
+  apt, `seal-setup: true` installs bubblewrap and writes over and loads the
+  AppArmor profile `/etc/apparmor.d/bwrap`, for every user of that machine, in
+  the `static` job before its install step.
 
 Three things follow from the fleet's machines being shared and persistent, and
 the database job keeps all three on any runner, since a runner the caller names
@@ -178,6 +184,7 @@ here**, where it runs against the server that consumer pinned.
 | `static-timeout-minutes`     | `number`  |
 | `runner`                     | `string`  |
 | `setup-command`              | `string`  |
+| `seal-setup`                 | `boolean` |
 | `compose`                    | `boolean` |
 | `mutation-lane`              | `boolean` |
 | `mutation-floor`             | `string`  |
