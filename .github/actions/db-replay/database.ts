@@ -18,10 +18,10 @@ import { type Foreign, isForeign, isList, kindOf, textAt } from "../_lib/foreign
  * **Four functions below are checked-in copies of dev-config's
  * `.github/actions/db-gate/database.ts` at the pinned SHA**, not independent
  * work: `databaseIn`, `migrate`, `rowsIn` (theirs is `rows`) and `textIn`. An action runs
- * from a checkout with no `node_modules` above it and `.github/` is outside
- * dev-config's `files` allowlist, so there is no import that reaches them —
- * dev-config#69 is where publishing them in a reachable form is argued, and
- * CLAUDE.md's "It only adds" rule carries the carve-out. Each names its own
+ * from a checkout with no `node_modules` above it and `db-gate/` is in neither
+ * dev-config's `files` nor its `exports`, so there is no import that reaches
+ * them — dev-config#69 is where publishing them in a reachable form is argued,
+ * and CLAUDE.md's "It only adds" rule carries the carve-out. Each names its own
  * delta below; anything not named is theirs verbatim, and a bug fixed there is
  * a bug still here until somebody carries it over.
  */
