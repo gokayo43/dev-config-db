@@ -159,7 +159,7 @@ async function workflow(path: string): Promise<Read> {
  * own copy of the input surface every test below grades the wrapper against.
  *
  * It is on disk because a `github:` dependency installs a checkout of the whole
- * repository — `.github/` is outside dev-config's `files` allowlist, so a packed
+ * repository — `.github/workflows/` is outside dev-config's `files`, so a packed
  * install would not carry it. That is the invariant the diagnostic states: if it
  * fires, dev-config is being installed packed and this suite needs another way
  * to read what it declares.
