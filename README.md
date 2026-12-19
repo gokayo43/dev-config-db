@@ -5,9 +5,11 @@ The MySQL-family extension of
 workflow: a consuming repo calls it instead of dev-config's `check.yml` and gets
 that gate unchanged, plus the database job a MariaDB or MySQL 8 repo needs.
 
-Nothing here is a copy of dev-config. The static half is a call into it, pinned
-by commit SHA, so a gate lands here when the pin moves and never because a fork
-drifted.
+The static half is a call into dev-config, pinned by commit SHA, so a gate lands
+here when the pin moves and never because a fork drifted. The one exception is
+the gate library under `.github/actions/`: an action cannot import the
+dev-config this repo installs, so the files whose headers say so are copies of
+dev-config's code at the pinned SHA, carried across by hand.
 
 ## Scope
 
@@ -69,8 +71,9 @@ What the runner has to provide, beyond its label:
   says what the gate uses it for, what a runner without it gets, and what a
   machine that restricts user namespaces needs. Running the seal needs no
   sudoers line. On a machine of the caller's own with passwordless sudo and
-  apt, `seal-setup: true` installs bubblewrap and that profile in the `static`
-  job before its install step.
+  apt, `seal-setup: true` installs bubblewrap and writes over and loads the
+  AppArmor profile `/etc/apparmor.d/bwrap`, for every user of that machine, in
+  the `static` job before its install step.
 
 Three things follow from the fleet's machines being shared and persistent, and
 the database job keeps all three on any runner, since a runner the caller names
