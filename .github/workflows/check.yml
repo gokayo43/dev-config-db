@@ -479,7 +479,7 @@ jobs:
       # their host-key lookup is made with, the second is where GitHub publishes
       # those keys, and neither is a fact a consumer of this workflow has an
       # answer to.
-      - uses: gokayo43/dev-config/.github/actions/install@dd12c6da5ee415374aad6a198d1ccc7908a1a228 # v0.84.0
+      - uses: gokayo43/dev-config/.github/actions/install@a3c0a1081e8b4d1f475bac84eec3efafc315a5bd # v0.84.1
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
@@ -489,7 +489,7 @@ jobs:
       # build has run. Without it such a repo is refused for declaring no
       # migrations, which is a false answer to the question this gate asks.
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@dd12c6da5ee415374aad6a198d1ccc7908a1a228 # v0.84.0
+        uses: gokayo43/dev-config/.github/actions/build@a3c0a1081e8b4d1f475bac84eec3efafc315a5bd # v0.84.1
         with:
           cache: ${{ inputs['build-cache'] }}
 
