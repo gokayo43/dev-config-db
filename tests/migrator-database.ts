@@ -53,6 +53,8 @@ let program: Promise<void> | undefined;
 async function makeProgram(): Promise<void> {
   const at = await address();
   const admin = await createConnection(at);
+  // Without it only an administrator may make a trigger while the server keeps a binary log.
+  await admin.query("SET GLOBAL log_bin_trust_function_creators = 1");
   await admin.query("CREATE USER ?@'%' IDENTIFIED BY ?", [PROGRAM, at.password]);
   await admin.query("GRANT ALL ON `migrator\\_%`.* TO ?@'%'", [PROGRAM]);
   await admin.end();
