@@ -130,6 +130,30 @@ test("a rewrite in a project below the top of the repository is refused", async 
   expect(problems[0]).toContain("0001_filled.sql is changed");
 });
 
+/** One that hands git the folder as a pattern, which a leading colon makes it. */
+test("a rewrite in a folder whose name git would read as a pattern is refused", async () => {
+  const problems = await problemsOf(
+    lineage(":mig", THING, FILLED),
+    lineage(":mig", THING, { ...FILLED, sql: "SELECT 1;\n" }),
+  );
+
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("0001_filled.sql is changed");
+});
+
+/** One that compares commits: the migrator runs the checkout, which a build step can have changed. */
+test("a rewrite the checkout has and no commit does is refused", async () => {
+  const repo = await committed(BASE, { ...BASE, "README.md": "the branch\n" });
+  const rev = await headOf(repo.root, "HEAD^");
+  const { lineages } = await baseLineages(repo.root, rev);
+  await Bun.write(join(repo.root, "drizzle/0001_filled.sql"), "SELECT 1;\n");
+
+  const { problems } = await appliedMigrations(repo.root, rev, lineages);
+
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("0001_filled.sql is changed");
+});
+
 /** One that holds the whole directory still refuses the change every branch makes. */
 test("a new migration, a snapshot, a test and a file no journal names may all change", async () => {
   const beside = (text: string): Tree => ({

@@ -64,7 +64,9 @@ async function changedSince(
   rev: string,
   dirs: readonly string[],
 ): Promise<Map<string, "changed" | "gone">> {
-  const args = ["diff", "--name-status", "--no-renames", "--relative", "-z", rev, "--", ...dirs];
+  // A folder is a name here and never a pattern: git reads a leading `:` as one.
+  const args = ["--literal-pathspecs", "diff", "--name-status", "--no-renames", "--relative", "-z"];
+  args.push(rev, "--", ...dirs);
   const ran = await git(root, args);
   if (!ran.ok) {
     throw new Error(
