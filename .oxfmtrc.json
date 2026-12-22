@@ -1,1 +1,6 @@
-{ "printWidth": 100 }
+{
+  "printWidth": 100,
+  // `dist/` is what `bun run build` writes, and `tests/dist.test.ts` holds it
+  // equal to a fresh build, so a formatted copy would be a stale one.
+  "ignorePatterns": ["dist/**"]
+}

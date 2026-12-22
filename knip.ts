@@ -9,7 +9,7 @@ const config: KnipConfig = {
   // coverage floor mean something: the module the suite drives reports its own
   // coverage rather than carrying a block no test can reach.
   entry: [".github/actions/*/*.main.ts", "tests/*.ts"],
-  project: [".github/actions/**/*.ts", "tests/**/*.ts"],
+  project: [".github/actions/**/*.ts", "migrator/**/*.ts", "tests/**/*.ts"],
 };
 
 export default config;

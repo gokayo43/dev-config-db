@@ -1,0 +1,513 @@
+import { describe, expect, test } from "bun:test";
+
+import { createConnection } from "mysql2/promise";
+
+import type { Event } from "../migrator/outcome.ts";
+import { PACE } from "../migrator/pace.ts";
+import { statusOf } from "../migrator/status.ts";
+import type { Status } from "../migrator/status.ts";
+
+import {
+  columns,
+  file,
+  killed,
+  latch,
+  migrated,
+  never,
+  nothingEarlier,
+  quick,
+  record,
+  slice,
+  tables,
+  through,
+  visitor,
+  textOf,
+} from "./migrator-database.ts";
+import type { Slice } from "./migrator-database.ts";
+import { DEFAULT, emptyDatabase } from "./servers.ts";
+
+/** What the runner does with a database that somebody else uses, refuses, or takes away. */
+
+const T = "CREATE TABLE t (id int NOT NULL, n int NOT NULL, PRIMARY KEY (id))";
+const ROW = "INSERT INTO t VALUES (1, 0)";
+const ONE_MORE = "UPDATE t SET n = n + 1";
+
+async function numbers({ ask }: Slice): Promise<readonly unknown[]> {
+  return (await ask("SELECT n FROM t ORDER BY id")).map(({ n }) => n);
+}
+
+describe("a statement MySQL refuses", () => {
+  test("leaves no row it had changed, and is repaired in its own file", async () => {
+    await using database = await slice(
+      T,
+      "INSERT INTO t VALUES (1, 1), (2, 2), (3, 2)",
+      "CREATE TABLE one (n int NOT NULL, UNIQUE KEY one (n))",
+    );
+    const from = (last: string): ReturnType<typeof file> => file("1.sql", ONE_MORE, last);
+    const ended = await migrated(database, [
+      from("INSERT INTO one (n) SELECT n FROM t ORDER BY id"),
+    ]);
+    expect(ended).toMatchObject({
+      kind: "refused",
+      file: "1.sql",
+      statement: 2,
+      error: { errno: 1062 },
+    });
+    expect(textOf(ended)).toContain("Duplicate entry");
+    expect(await database.ask("SELECT n FROM one")).toEqual([]);
+    expect(await record(database)).toEqual(["1.sql/1"]);
+
+    const repaired = [from("INSERT INTO one (n) SELECT DISTINCT n FROM t")];
+    expect(await migrated(database, repaired)).toEqual({ kind: "up-to-date" });
+    expect(await database.ask("SELECT n FROM one ORDER BY n")).toEqual([{ n: 2 }, { n: 3 }]);
+    expect(await numbers(database)).toEqual([2, 3, 3]);
+  });
+
+  test("of a structure leaves the tables and the record as they were", async () => {
+    await using database = await slice(T);
+    const ended = await migrated(database, [
+      file("1.sql", "ALTER TABLE t ADD COLUMN c int, ADD INDEX i (missing)"),
+    ]);
+    expect(ended).toMatchObject({ kind: "refused", error: { errno: 1072 } });
+    expect(await columns(database, "t")).toEqual(["id", "n"]);
+    expect(await record(database)).toEqual([]);
+  });
+
+  test("in the middle of a locked block needs a person, since the statements before it have run", async () => {
+    await using database = await slice(T, ROW);
+    const ended = await migrated(database, [
+      file("1.sql", "LOCK TABLES t WRITE", ONE_MORE, "UPDATE t SET missing = 1", "UNLOCK TABLES"),
+    ]);
+    expect(ended).toMatchObject({
+      kind: "needs-person",
+      statement: 1,
+    });
+    expect(textOf(ended)).toContain("UPDATE t SET missing = 1");
+    expect(await numbers(database)).toEqual([1]);
+    expect(await record(database)).toEqual(["1.sql/1*"]);
+  });
+});
+
+describe("the record", () => {
+  test("a done file is never looked at again, and one that ran in part keeps what ran", async () => {
+    await using database = await slice(T, ROW);
+    expect(await migrated(database, [file("1.sql", ONE_MORE)])).toEqual({ kind: "up-to-date" });
+    const missing = "UPDATE missing SET n = 1";
+    expect(
+      await migrated(database, [file("1.sql", "anything"), file("2.sql", ONE_MORE, missing)]),
+    ).toMatchObject({ kind: "refused", file: "2.sql", statement: 2 });
+    expect(
+      await migrated(database, [file("2.sql", "UPDATE t SET n = n + 5", "DELETE FROM t")]),
+    ).toMatchObject({ kind: "needs-person", file: "2.sql", statement: 1 });
+    expect(await numbers(database)).toEqual([2]);
+  });
+
+  test("an older version of a program is up to date on a newer database", async () => {
+    await using database = await slice(T, ROW);
+    const [older, newer] = [file("1.sql", ONE_MORE), file("2.sql", ONE_MORE)];
+    await migrated(database, [older, newer]);
+    expect(await migrated(database, [older])).toEqual({ kind: "up-to-date" });
+    expect(await numbers(database)).toEqual([2]);
+  });
+
+  test("the answer about an earlier way of working is asked for in spite of a row written by hand, and once", async () => {
+    await using database = await slice(T, ROW);
+    // The record table, made by a run that an unfinished file of the earlier way ended.
+    const history = [file("1.sql", T), file("2.sql", ONE_MORE), file("3.sql", ONE_MORE)];
+    const ended = await migrated(database, history, {
+      earlier: async () => await Promise.resolve({ finished: ["1.sql"], unfinished: ["2.sql"] }),
+    });
+    expect(ended).toMatchObject({ kind: "needs-person", file: "2.sql", statement: 0 });
+    expect(await database.ask("SELECT * FROM migration_statement")).toEqual([]);
+
+    await database.ask(
+      "INSERT INTO migration_statement (file, number, hash, attempts, started, finished) VALUES ('2.sql', 0, '', 1, NOW(), NOW())",
+    );
+    let asked = 0;
+    const earlier = async (): ReturnType<typeof nothingEarlier> => {
+      asked += 1;
+      return await Promise.resolve({ finished: ["1.sql", "2.sql"], unfinished: [] });
+    };
+    expect(await migrated(database, history, { earlier })).toEqual({ kind: "up-to-date" });
+    expect(await migrated(database, history, { earlier })).toEqual({ kind: "up-to-date" });
+    expect({ asked, numbers: await numbers(database) }).toEqual({ asked: 1, numbers: [1] });
+  });
+
+  test("keeps its rows in a file that opens and undoes transactions of its own", async () => {
+    await using database = await slice(T, ROW);
+    const files = [
+      file("1.sql", "SET autocommit = 0", "DO 1", "START TRANSACTION", "DO 2", "ROLLBACK"),
+    ];
+    expect(await migrated(database, files)).toEqual({ kind: "up-to-date" });
+    expect(await record(database)).toEqual([
+      "1.sql/0",
+      ...[1, 2, 3, 4, 5].map((n) => `1.sql/${n}`),
+    ]);
+  });
+
+  test("nothing a file leaves in the session reaches the next one", async () => {
+    await using database = await slice("CREATE TABLE short (t varchar(2) NOT NULL)");
+    const insert = "INSERT INTO short VALUES ('too long')";
+    const files = [file("1.sql", "SET sql_mode = ''", insert), file("2.sql", insert)];
+    expect(await migrated(database, files)).toMatchObject({
+      kind: "refused",
+      file: "2.sql",
+      error: { errno: 1406 },
+    });
+  });
+});
+
+describe("a busy table", () => {
+  const BUSY: readonly (readonly [what: string, holding: string, statement: string])[] = [
+    ["a structure statement", "SELECT * FROM t", "ALTER TABLE t ADD COLUMN c int"],
+    ["a data statement", "SELECT * FROM t FOR UPDATE", "UPDATE t SET n = n + 10"],
+  ];
+  for (const [what, holding, statement] of BUSY) {
+    test(`ends ${what} as busy, with who holds it, and the next run goes on there`, async () => {
+      await using database = await slice(T, ROW);
+      const files = [file("1.sql", ONE_MORE, statement)];
+      const told: Event[] = [];
+      let holder = 0;
+      {
+        await using reader = await visitor(database, "START TRANSACTION");
+        holder = reader.id;
+        // Taken when the first statement is done, so the run meets it at the second.
+        let held = false;
+        const connect = through(database.connect, async (sql, ask) => {
+          const answer = await ask();
+          if (sql === ONE_MORE) held = true;
+          else if (held && sql === "COMMIT") {
+            held = false;
+            await reader.ask(holding);
+          }
+          return answer;
+        });
+        const pace = { ...quick(), patience: 50_000 };
+        const ended = await migrated(database, files, {
+          connect,
+          pace,
+          tell: (event) => told.push(event),
+        });
+        expect(ended).toMatchObject({
+          kind: "busy",
+          file: "1.sql",
+          statement: 2,
+          tables: ["t"],
+          holders: [{ table: "t", connection: holder, user: "root" }],
+        });
+        expect(told).toContainEqual({ kind: "waiting", for: "a busy table", tables: ["t"] });
+        expect(await record(database)).toEqual(["1.sql/1"]);
+      }
+      expect(await migrated(database, files)).toEqual({ kind: "up-to-date" });
+      expect(await numbers(database)).toEqual([what === "a data statement" ? 11 : 1]);
+    }, 60_000);
+  }
+
+  test("that is let go during a pause is no reason to stop, and the pause is not silent", async () => {
+    await using database = await slice(T, ROW);
+    await using reader = await visitor(database, "START TRANSACTION", "SELECT * FROM t");
+    let questions = 0;
+    const connect = through(database.connect, async (sql, ask) => {
+      if (sql === "SELECT 1") questions += 1;
+      return await ask();
+    });
+    const slept: number[] = [];
+    const pace = quick(async (length) => {
+      slept.push(length);
+      await reader.ask("COMMIT");
+    });
+    const files = [file("1.sql", "ALTER TABLE t ADD COLUMN c int")];
+    expect(await migrated(database, files, { connect, pace })).toEqual({ kind: "up-to-date" });
+    expect({ slept, questions }).toEqual({ slept: [10_000, 10_000], questions: 2 });
+  }, 60_000);
+});
+
+describe("one runner at a time", () => {
+  test("each unit runs once when two wait for the same lock", async () => {
+    await using database = await slice(T, ROW);
+    await using gate = await visitor(database, `SELECT GET_LOCK('${database.name}', 0)`);
+    const files = [file("1.sql", ONE_MORE, "ALTER TABLE t ADD COLUMN c int", ONE_MORE)];
+    const runs = [latch(), latch()].map((waits) => ({
+      waits,
+      ended: migrated(database, files, { tell: ({ kind }) => kind === "waiting" && waits.open() }),
+    }));
+    await Promise.all(runs.map(async ({ waits }) => await waits.opened));
+    await gate.ask("DO RELEASE_ALL_LOCKS()");
+    expect(await Promise.all(runs.map(async ({ ended }) => await ended))).toEqual([
+      { kind: "up-to-date" },
+      { kind: "up-to-date" },
+    ]);
+    expect(await numbers(database)).toEqual([2]);
+  });
+
+  test("a statement of a dead runner that MySQL still works on is waited for", async () => {
+    await using database = await slice(T, ROW);
+    await using reader = await visitor(database, "START TRANSACTION", "SELECT * FROM t");
+    const files = [file("1.sql", "ALTER TABLE t ADD COLUMN c int NOT NULL DEFAULT 1")];
+    const patient = { ...quick(), waitSeconds: 60 };
+    const death = latch();
+    const connect = through(database.connect, async (sql, ask, connection) => {
+      if (!sql.startsWith("ALTER")) return await ask();
+      void ask().catch(() => undefined);
+      // The statement waits for the reader's table once MySQL says so.
+      let waiting: readonly unknown[] = [];
+      while (waiting.length === 0) {
+        waiting = await database.ask(
+          `SELECT id FROM information_schema.processlist WHERE id = ${connection.threadId}
+           AND state = 'Waiting for table metadata lock' AND SLEEP(0.01) = 0`,
+        );
+      }
+      connection.destroy();
+      death.open();
+      return await never();
+    });
+    await Promise.race([death.opened, migrated(database, files, { connect, pace: patient })]);
+
+    const second = latch();
+    const next = migrated(database, files, {
+      pace: patient,
+      tell: ({ kind }) => kind === "waiting" && second.open(),
+    });
+    await second.opened;
+    await reader.ask("COMMIT");
+    expect(await next).toEqual({ kind: "up-to-date" });
+    expect(await columns(database, "t")).toEqual(["id", "n", "c"]);
+  }, 60_000);
+
+  test("a runner that has gone silent loses the lock", async () => {
+    await using database = await slice(T, ROW);
+    const files = [file("1.sql", ONE_MORE)];
+    const silent = latch();
+    const connect = through(database.connect, async (sql, ask) => {
+      if (sql !== ONE_MORE) return await ask();
+      silent.open();
+      return await never();
+    });
+    const pace = { ...quick(), idleSeconds: 1 };
+    await Promise.race([silent.opened, migrated(database, files, { connect, pace })]);
+    expect(await migrated(database, files)).toEqual({ kind: "up-to-date" });
+    expect(await numbers(database)).toEqual([1]);
+  }, 60_000);
+});
+
+describe("a connection that is lost", () => {
+  test("is made again, and the run goes on where it was", async () => {
+    await using database = await slice(T, ROW);
+    let left = 1;
+    const connect = through(database.connect, async (sql, ask, connection) => {
+      if (sql.startsWith("ALTER") && left > 0) {
+        left -= 1;
+        await database.ask(`KILL ${connection.threadId}`);
+      }
+      return await ask();
+    });
+    const files = [file("1.sql", ONE_MORE, "ALTER TABLE t ADD COLUMN c int", ONE_MORE)];
+    expect(await migrated(database, files, { connect })).toEqual({ kind: "up-to-date" });
+    expect(await numbers(database)).toEqual([2]);
+  });
+
+  test("every time at the same statement stops the run after three", async () => {
+    await using database = await slice(T, ROW);
+    let deaths = 0;
+    const connect = through(database.connect, async (sql, ask, connection) => {
+      if (sql.startsWith("ALTER")) {
+        deaths += 1;
+        await database.ask(`KILL ${connection.threadId}`);
+      }
+      return await ask();
+    });
+    const files = [file("1.sql", ONE_MORE, "ALTER TABLE t ADD COLUMN c int")];
+    const ended = await migrated(database, files, { connect });
+    expect(ended).toMatchObject({ kind: "needs-person", statement: 2 });
+    expect(textOf(ended)).toContain("lost 3 times");
+    expect(deaths).toBe(3);
+    expect(await numbers(database)).toEqual([1]);
+  });
+
+  test("a server that does not answer is waited for, and then its error is thrown", async () => {
+    await using database = await slice();
+    const events: Event[] = [];
+    const slept: number[] = [];
+    const nowhere = async (): ReturnType<Slice["connect"]> =>
+      await createConnection({ host: "127.0.0.1", port: 1 });
+    const running = migrated({ ...database, connect: nowhere }, [], {
+      pace: quick((length) => {
+        slept.push(length / 1000);
+      }),
+      tell: (event) => events.push(event),
+    });
+    expect(await running.catch(String)).toContain("ECONNREFUSED");
+    expect(slept).toEqual([20, 40, 80, 160, 300, 300]);
+    expect(events[0]).toEqual({ kind: "waiting", for: "the database" });
+  });
+
+  test("a server that refuses the login is not asked twice", async () => {
+    await using database = await slice();
+    const real = await database.connect();
+    const { host = "", port = 0 } = real.config;
+    await real.end();
+    let tries = 0;
+    const connect = async (): ReturnType<Slice["connect"]> => {
+      tries += 1;
+      return await createConnection({ host, port, user: "root", password: "wrong" });
+    };
+    expect(await migrated(database, [], { connect }).catch(String)).toContain("Access denied");
+    expect(tries).toBe(1);
+  });
+});
+
+describe("the signal", () => {
+  test("ends a run between two units, and the next run goes on there", async () => {
+    await using database = await slice(T, ROW);
+    const stop = new AbortController();
+    const files = [file("1.sql", ONE_MORE, ONE_MORE)];
+    const tell = (event: Event): void => {
+      if (event.kind === "running") stop.abort();
+    };
+    expect(await migrated(database, files, { signal: stop.signal, tell })).toEqual({
+      kind: "stopped",
+    });
+    expect(await numbers(database)).toEqual([1]);
+    expect(await migrated(database, files)).toEqual({ kind: "up-to-date" });
+    expect(await numbers(database)).toEqual([2]);
+  });
+
+  test("ends the wait for another runner and the wait for a table", async () => {
+    await using database = await slice(T, ROW);
+    await using other = await visitor(
+      database,
+      `SELECT GET_LOCK('${database.name}', 0)`,
+      "START TRANSACTION",
+      "SELECT * FROM t",
+    );
+    const files = [file("1.sql", "ALTER TABLE t ADD COLUMN c int")];
+    for (const waitsFor of ["another runner", "a busy table"]) {
+      const stop = new AbortController();
+      const tell = (event: Event): void => {
+        if (event.kind === "waiting" && event.for === waitsFor) stop.abort();
+      };
+      expect(await migrated(database, files, { signal: stop.signal, tell })).toEqual({
+        kind: "stopped",
+      });
+      await other.ask("DO RELEASE_ALL_LOCKS()");
+    }
+    expect(await record(database)).toEqual([]);
+  }, 60_000);
+
+  test("sleeps no longer than its signal in the pace the product runs at", async () => {
+    const stop = new AbortController();
+    const sleeping = PACE.sleep(3_600_000, stop.signal);
+    stop.abort();
+    expect(await sleeping).toBeUndefined();
+  });
+});
+
+describe("where the database stands", () => {
+  const files = [file("1.sql", T), file("2.sql", "ALTER TABLE t ADD COLUMN c int")];
+  const asked = async (
+    { connect, name }: Slice,
+    finished: readonly string[] = [],
+  ): Promise<Status> =>
+    await statusOf(
+      {
+        connect,
+        lockName: name,
+        files,
+        earlier: async () => await Promise.resolve({ finished, unfinished: [] }),
+      },
+      quick(),
+    );
+
+  test("behind, cut off, running and up to date, and asking changes nothing", async () => {
+    await using database = await slice();
+    expect(await asked(database, ["1.sql"])).toEqual({
+      kind: "behind",
+      files: ["2.sql"],
+      isEarlierToBeTakenOver: true,
+    });
+    expect(await database.ask("SHOW TABLES")).toEqual([]);
+
+    await killed(database, files, "after", (sql) => sql.startsWith("ALTER"));
+    // The dead runner's session ends when MySQL notices, which giving up the lock shows.
+    await database.ask(`SELECT GET_LOCK('${database.name}', 60)`);
+    await database.ask("DO RELEASE_ALL_LOCKS()");
+    expect(await asked(database)).toEqual({ kind: "cut-off", file: "2.sql", statement: 1 });
+    {
+      await using _runner = await visitor(database, `SELECT GET_LOCK('${database.name}', 0)`);
+      expect(await asked(database)).toEqual({
+        kind: "running",
+        at: { file: "2.sql", statement: 1 },
+      });
+    }
+    await migrated(database, files);
+    expect(await asked(database)).toEqual({ kind: "up-to-date" });
+    expect(await tables(database)).toEqual(["t"]);
+  });
+
+  /** `between` happens after the first look at the lock and before the record is read. */
+  async function askedAround(database: Slice, between: () => Promise<unknown>): Promise<Status> {
+    let looks = 0;
+    const connect = through(database.connect, async (sql, ask) => {
+      const answer = await ask();
+      if (sql.includes("IS_USED_LOCK")) looks += 1;
+      if (sql.includes("IS_USED_LOCK") && looks === 1) await between();
+      return answer;
+    });
+    return await asked({ ...database, connect });
+  }
+
+  test("a runner that begins or ends while the record is read is not called cut off", async () => {
+    await using database = await slice();
+    const lock = `SELECT GET_LOCK('${database.name}', 60)`;
+    await killed(database, files, "after", (sql) => sql.startsWith("ALTER"));
+    await database.ask(lock);
+    await database.ask("DO RELEASE_ALL_LOCKS()");
+
+    expect(await askedAround(database, async () => await database.ask(lock))).toEqual({
+      kind: "running",
+      at: { file: "2.sql", statement: 1 },
+    });
+    const finish = async (): Promise<void> => {
+      await database.ask("DO RELEASE_ALL_LOCKS()");
+      await migrated(database, files);
+    };
+    expect(await askedAround(database, finish)).toEqual({ kind: "up-to-date" });
+  });
+});
+
+describe("what the runner does not work on", () => {
+  test("another product, and a table of another engine, before anything runs", async () => {
+    await using database = await slice(T, "CREATE TABLE old (id int) ENGINE=MyISAM");
+    const files = [file("1.sql", ONE_MORE)];
+    expect(await migrated(database, files).catch(String)).toContain("old (MyISAM)");
+    expect(await tables(database)).toEqual(["old", "t"]);
+    expect(await database.ask("SHOW TABLES LIKE 'migration_statement'")).toEqual([]);
+
+    const url = await emptyDatabase(DEFAULT);
+    const connect = async (): ReturnType<Slice["connect"]> =>
+      await createConnection({ uri: url, enableKeepAlive: true, keepAliveInitialDelay: 1000 });
+    expect(await migrated(database, files, { connect }).catch(String)).toContain("MariaDB");
+  }, 300_000);
+
+  test("a connection that would not notice a server that vanished", async () => {
+    await using database = await slice();
+    for (const keepAliveInitialDelay of [0, 999, 30_001]) {
+      const connect = async (): ReturnType<Slice["connect"]> => {
+        const connection = await database.connect();
+        Object.assign(connection.config, { keepAliveInitialDelay });
+        return connection;
+      };
+      expect(await migrated(database, [], { connect }).catch(String)).toContain(
+        "keepAliveInitialDelay",
+      );
+    }
+  });
+
+  test("two files with one name", async () => {
+    await using database = await slice();
+    const twice = [file("1.sql", "DO 1"), file("1.sql", "DO 2")];
+    expect(await migrated(database, twice).catch(String)).toContain(
+      "two files have the name 1.sql",
+    );
+  });
+});

@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["bun"]
   },
-  "include": ["*.ts", ".github/actions/**/*.ts", "tests/**/*.ts"]
+  "include": ["*.ts", ".github/actions/**/*.ts", "migrator/**/*.ts", "tests/**/*.ts"]
 }
