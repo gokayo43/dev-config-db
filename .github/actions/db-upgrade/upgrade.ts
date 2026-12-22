@@ -1,5 +1,4 @@
 import { relay, type Verdict } from "../_lib/annotations.ts";
-import { isForeign, isList } from "../_lib/foreign.ts";
 import {
   connection,
   databaseIn,
@@ -11,7 +10,8 @@ import {
 } from "../db-replay/database.ts";
 import { compare, type Dump, DUMP, schemaFrom } from "../db-replay/schema.ts";
 
-import { type BaseLineage, baseLineages, JOURNAL_FILE, onTheBaseLineage } from "./base-lineage.ts";
+import { appliedMigrations } from "./applied-migrations.ts";
+import { type BaseLineage, baseLineages, onTheBaseLineage } from "./base-lineage.ts";
 import { baseRevision, type Event } from "./repo.ts";
 
 /**
@@ -27,6 +27,9 @@ import { baseRevision, type Event } from "./repo.ts";
  * part company on the day of that commit and stay parted, and the symptom
  * arrives later as a query against a column that exists in three environments
  * and not in the fourth.
+ *
+ * Such an edit is refused as an edit first, by `applied-migrations.ts`, since
+ * one that moves rows alone leaves the two schemas equal.
  *
  * This is dev-config's upgrade-path gate for the products this repo serves.
  * Their `check.yml` stopped demanding it of a consumer that passes
@@ -152,24 +155,6 @@ async function appliedClocks(url: string): Promise<Set<number> | undefined> {
   return clocks;
 }
 
-/** The clocks a lineage's journal names — what the migrator records when it applies one. */
-function clocksIn({ files }: BaseLineage): number[] {
-  const journal = files.find(({ path }) => path === JOURNAL_FILE);
-  if (journal === undefined) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(journal.text);
-  } catch {
-    return [];
-  }
-  const listed = isForeign(parsed) ? parsed["entries"] : undefined;
-  if (!isList(listed)) return [];
-  return listed.flatMap((entry) => {
-    const when = isForeign(entry) ? entry["when"] : undefined;
-    return typeof when === "number" ? [when] : [];
-  });
-}
-
 /** The schema as the server's own client renders it, with what is not schema taken out. */
 async function schemaOf(url: string, image: string, client: string, of: string): Promise<Dump> {
   return schemaFrom(of, await dumpOf(url, image, client, DUMP));
@@ -192,6 +177,7 @@ async function upgraded(
   { root }: Upgrade,
   rev: string,
   lineages: readonly BaseLineage[],
+  named: readonly { readonly dir: string; readonly clocks: readonly number[] }[],
   scratch: string,
 ): Promise<string[]> {
   const from = rev.slice(0, 7);
@@ -207,9 +193,8 @@ async function upgraded(
   const unapplied =
     applied === undefined
       ? []
-      : lineages
-          .map((lineage) => ({ dir: lineage.dir, clocks: clocksIn(lineage) }))
-          .filter(({ clocks }) => clocks.length > 0 && !clocks.every((clock) => applied.has(clock)))
+      : named
+          .filter(({ clocks }) => !clocks.every((clock) => applied.has(clock)))
           .map(
             ({ dir }) =>
               `${from} carries the migration lineage ${dir}, and replaying it left the journal without every migration that lineage names — this branch's db:migrate does not run all of it. A database deployed from ${from} keeps everything that lineage built, so a schema comparison that skipped it on both sides would compare equal and say nothing.`,
@@ -269,9 +254,12 @@ export async function upgradeGate(asked: Upgrade): Promise<Verdict> {
     };
   }
 
+  const { applied, problems: rewritten } = await appliedMigrations(root, rev, lineages);
+  if (rewritten.length > 0) return { problems: rewritten };
+
   const scratchName = scratchIn(root);
   return await inScratchDatabase(url, scratchName, async (scratch) => {
-    const unapplied = await upgraded(asked, rev, lineages, scratch);
+    const unapplied = await upgraded(asked, rev, lineages, applied, scratch);
     if (unapplied.length > 0) return { problems: unapplied };
 
     const reached = await schemaOf(

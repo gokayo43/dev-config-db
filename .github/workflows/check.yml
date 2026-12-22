@@ -119,7 +119,8 @@ on:
         default: mariadb:11.4@sha256:4f1d8d202fcf7bcb3902f63af09f9c1a050c2922a89652f22abaec0d4f015e83
       upgrade-gate:
         description: >-
-          Also prove that a database built from the base ref's migrations and
+          Also refuse a change to a migration the base ref already has, and
+          prove that a database built from the base ref's migrations and
           upgraded by this branch's reaches the schema a fresh one gets — for
           repos whose database is deployed somewhere. dev-config's check.yml
           stopped asking this of a caller passing `database: external`, on the

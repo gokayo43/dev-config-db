@@ -38,6 +38,13 @@ const ADDS_SLUG: Migration = {
   sql: "ALTER TABLE `thing` ADD `slug` varchar(80);\n",
 };
 
+/** A migration that moves rows and leaves the schema alone, which no schema comparison sees. */
+const FILLS_THING: Migration = {
+  tag: "0001_filled",
+  when: 2_000,
+  sql: "INSERT INTO `thing` VALUES (1);\n",
+};
+
 /** What every case starts from: one applied migration, as the base ref carries it. */
 function deployed(): Tree {
   return { ...migratesFrom(JOURNALLED, "drizzle"), ...lineage("drizzle", CREATES_THING) };
@@ -77,34 +84,25 @@ for (const product of PRODUCTS) {
     }, 120_000);
 
     /**
-     * The whole reason this gate exists, and the failure no exit code reports:
-     * the column is added to the migration that already ran rather than in a new
-     * file. A fresh database gets it. A deployed one never re-reads that file,
-     * so it gets nothing — and drizzle's migrator exits 0 either way, having
-     * compared the journal's high-water mark and found nothing to do.
-     *
-     * The most plausible wrong implementation of the whole gate is one that
-     * replays the branch's own lineage twice and compares that with itself: it
-     * passes this case, because both halves would carry the edit.
+     * A migration that ran is edited where only rows feel it: a fresh database
+     * gets the new row, a deployed one keeps the old, and both have the same
+     * schema. `applied-migrations.test.ts` holds every way a migration can be
+     * rewritten; this is the gate asking.
      */
-    test("editing a migration that has already been applied is refused", async () => {
-      const repo = await committed(deployed(), {
+    test("editing a migration that has already been applied is refused, rows alone included", async () => {
+      const both = {
         ...migratesFrom(JOURNALLED, "drizzle"),
-        ...lineage("drizzle", {
-          ...CREATES_THING,
-          sql: "CREATE TABLE `thing` (\n\t`id` int NOT NULL,\n\t`slug` varchar(80),\n\tCONSTRAINT `thing_id` PRIMARY KEY(`id`)\n);\n",
-        }),
+        ...lineage("drizzle", CREATES_THING, FILLS_THING),
+      };
+      const repo = await committed(both, {
+        ...both,
+        "drizzle/0001_filled.sql": "INSERT INTO `thing` VALUES (2);\n",
       });
 
       const verdict = await ran(repo);
 
       expect(verdict.problems).toHaveLength(1);
-      expect(verdict.problems[0]).toContain("does not reach the schema a fresh database gets");
-      expect(verdict.problems[0]).toContain(
-        "add a migration rather than changing one that has run",
-      );
-      // Never a refusal with nothing to show for itself: the log carries the
-      // line the two schemas part at.
+      expect(verdict.problems[0]).toContain("0001_filled.sql is changed");
       expect(verdict.note).toBeUndefined();
     }, 120_000);
 
