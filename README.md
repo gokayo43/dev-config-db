@@ -84,7 +84,7 @@ assume otherwise:
 - **Nothing publishes on a fixed host port, and nothing publishes on
   `0.0.0.0`.** Redis is `ports: ["127.0.0.1::6379"]` with the assignment read
   back out of the `job` context; the server is `docker run --publish
-127.0.0.1::3306` with the assignment read back and answered as the server
+  127.0.0.1::3306` with the assignment read back and answered as the server
   step's `database-url` output, so `DATABASE_URL` names the port docker assigned
   and never `3306`. Why those two forms and not the obvious ones is
   [docs/gates/db-server.md](docs/gates/db-server.md), "Why the port is the

@@ -65,7 +65,7 @@ assumed, since the whole gate rests on it:
   unqualified** — their Postgres migrator puts the same table in a schema of its
   own, and the two spellings are not interchangeable;
 - it reads one row — `select id, hash, created_at ... order by created_at desc
-limit 1` — and executes a migration only if `created_at < folderMillis`, the
+  limit 1` — and executes a migration only if `created_at < folderMillis`, the
   millisecond `drizzle-kit generate` wrote it into `meta/_journal.json`;
 - it records that millisecond beside the SQL's hash. The hash is written and
   never read, so editing an applied migration is a silent no-op.
