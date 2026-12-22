@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 
 import { check } from "@gokayo43/dev-config/property";
 import { array, asyncProperty, nat, record as recordOf } from "fast-check";
@@ -8,6 +8,8 @@ import { migrationFile } from "../migrator/file.ts";
 import type { MigrationFile } from "../migrator/file.ts";
 
 import {
+  UP_WITHIN,
+  serverIsUp,
   WAYS,
   columns,
   contents,
@@ -30,6 +32,8 @@ import type { Slice, Way } from "./migrator-database.ts";
  * Dying is a cut connection and a runner that never gets an answer again. The
  * next runner is a new one that knows the database and nothing else.
  */
+
+beforeAll(serverIsUp, UP_WITHIN);
 
 /** One step of a random history. The numbers pick a table, a column or an index of those there are. */
 interface Step {

@@ -1,13 +1,15 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 
 import { createConnection } from "mysql2/promise";
 
-import type { Event } from "../migrator/outcome.ts";
+import type { Event, Outcome } from "../migrator/outcome.ts";
 import { PACE } from "../migrator/pace.ts";
 import { statusOf } from "../migrator/status.ts";
 import type { Status } from "../migrator/status.ts";
 
 import {
+  UP_WITHIN,
+  serverIsUp,
   PROGRAM,
   columns,
   file,
@@ -23,11 +25,14 @@ import {
   through,
   visitor,
   textOf,
+  sqlIn,
 } from "./migrator-database.ts";
 import type { Slice } from "./migrator-database.ts";
 import { DEFAULT, emptyDatabase } from "./servers.ts";
 
 /** What the runner does with a database that somebody else uses, refuses, or takes away. */
+
+beforeAll(serverIsUp, UP_WITHIN);
 
 const T = "CREATE TABLE t (id int NOT NULL, n int NOT NULL, PRIMARY KEY (id))";
 const ROW = "INSERT INTO t VALUES (1, 0)";
@@ -230,6 +235,51 @@ describe("a busy table", () => {
     const files = [file("1.sql", "ALTER TABLE t ADD COLUMN c int")];
     expect(await migrated(database, files, { connect, pace })).toEqual({ kind: "up-to-date" });
     expect({ slept, questions }).toEqual({ slept: [10_000, 10_000], questions: 2 });
+  }, 60_000);
+});
+
+describe("a row of the record that somebody else holds", () => {
+  const HOLD = "SELECT * FROM migration_statement FOR UPDATE";
+
+  test("is waited for before a run can go on", async () => {
+    await using database = await slice(T);
+    const files = [file("1.sql", "ALTER TABLE t ADD COLUMN c int")];
+    await killed(database, files, "after", (sql) => sql.startsWith("ALTER"));
+    await using person = await visitor(database, "START TRANSACTION", HOLD);
+    const told: Event[] = [];
+    const ended = await migrated(database, files, {
+      pace: quick(async () => {
+        await person.ask("ROLLBACK");
+      }),
+      tell: (event) => told.push(event),
+    });
+    expect(ended).toEqual({ kind: "up-to-date" });
+    expect(told).toContainEqual({ kind: "waiting", for: "the database" });
+  }, 60_000);
+
+  test("does not make a statement that has happened look as if it had not", async () => {
+    await using database = await slice(T);
+    const files = [file("1.sql", "ALTER TABLE t ADD COLUMN c int")];
+    let ended: Outcome | undefined;
+    {
+      await using person = await visitor(database, "START TRANSACTION");
+      const connect = through(database.connect, async (sql, ask) => {
+        const answer = await ask();
+        if (sql.startsWith("ALTER")) await person.ask(HOLD);
+        return answer;
+      });
+      ended = await migrated(database, files, { connect, pace: { ...quick(), patience: 1 } });
+    }
+    expect(ended).toMatchObject({
+      kind: "busy",
+      statement: 1,
+      tables: ["migration_statement"],
+    });
+    expect(textOf(ended)).toContain("this has happened");
+    expect(await record(database)).toEqual(["1.sql/1*"]);
+    for (const line of sqlIn(textOf(ended))) await database.ask(line);
+    expect(await migrated(database, files)).toEqual({ kind: "up-to-date" });
+    expect(await columns(database, "t")).toEqual(["id", "n", "c"]);
   }, 60_000);
 });
 

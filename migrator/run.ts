@@ -18,6 +18,7 @@ import {
   refusedBy,
   sessionGone,
   textChanged,
+  unrecorded,
 } from "./person.ts";
 import { Record, RECORD, rowsOf } from "./record.ts";
 import { differing, settle } from "./settle.ts";
@@ -245,7 +246,9 @@ class Turn {
 
   async #unit(file: MigrationFile, unit: Unit): Promise<Outcome | undefined> {
     try {
-      const ended = await this.#whileBusy(file, unit, async () => await this.#attempt(file, unit));
+      const ended = await this.#whileBusy(file, unit, async () => await this.#attempt(file, unit), {
+        hasHappened: false,
+      });
       if (ended !== undefined) return ended;
     } catch (error) {
       if (error instanceof HalfBlock) return halfBlock(file, unit, error);
@@ -264,9 +267,8 @@ class Turn {
     if (unit.kind === "block" || unit.kind === "other") this.#tables.forget();
     if (unit.kind === "session" || unit.kind === "data") return undefined;
     // Apart from the attempt, because the statement has happened: a refusal here must leave its row.
-    return await this.#whileBusy(file, unit, async () => {
-      await this.#record.finish(file.name, unit);
-    });
+    const finish = async (): Promise<void> => await this.#record.finish(file.name, unit);
+    return await this.#whileBusy(file, unit, finish, { hasHappened: true });
   }
 
   /** The unit once. Where MySQL refuses it, nothing of it is left, its row included. */
@@ -313,6 +315,7 @@ class Turn {
     file: MigrationFile,
     unit: Unit,
     work: () => Promise<void>,
+    { hasHappened }: { readonly hasHappened: boolean },
   ): Promise<Outcome | undefined> {
     for (;;) {
       try {
@@ -322,9 +325,11 @@ class Turn {
         if (!faultOf(error).isBusy) throw error;
       }
       const pause = this.#waits.busy(unit).next();
-      const { tables, holders } = await this.#busyTables(unit);
+      const { tables, holders } = await this.#busyTables(hasHappened ? null : unit);
       if (pause === undefined) {
-        const text = gaveUp(file, unit, tables, holders);
+        const text = hasHappened
+          ? unrecorded(file, unit, holders)
+          : gaveUp(file, unit, tables, holders);
         return {
           kind: "busy",
           file: file.name,
@@ -349,11 +354,12 @@ class Turn {
     }
   }
 
-  /** The tables of a unit that others have open, or all of its tables where that cannot be read. */
-  async #busyTables(unit: Unit): Promise<{
+  /** The tables of a unit that others have open, or all of its tables where that cannot be read. No unit is the record alone. */
+  async #busyTables(unit: Unit | null): Promise<{
     readonly tables: readonly string[];
     readonly holders: readonly Holder[] | null;
   }> {
+    if (unit === null) return { tables: [RECORD], holders: await holdersOf(this.#db, [RECORD]) };
     const words = new Set(tokensOf(unit.text).map(nameIn));
     const named = (await tableNames(this.#db)).filter((name) => words.has(name));
     const tied = unit.kind === "structure" ? this.#tables.touched(structureOf(unit.text)) : [];
@@ -397,6 +403,7 @@ async function holdersOf(
  * whole sequence again on a new one, from the lock on, so there is one way in
  * and the record is all a run knows. What bounds that is the count of attempts
  * on a unit's row, and the runner's patience with a server that answers no unit.
+ * A table or a row that is busy while no unit runs goes the same way.
  */
 export async function runFiles(job: Job): Promise<Outcome> {
   const names = new Set(job.files.map(({ name }) => name));
@@ -416,7 +423,8 @@ export async function runFiles(job: Job): Promise<Outcome> {
       const ended = await new Turn(job, db, waits).run();
       if (ended !== "reconnect") return ended;
     } catch (error) {
-      if (!faultOf(error).isLost) throw error;
+      const { isLost, isBusy } = faultOf(error);
+      if (!isLost && !isBusy) throw error;
       const pause = waits.server.next();
       if (pause === undefined) throw error;
       if (pause > 0) {

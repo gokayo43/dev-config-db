@@ -1332,9 +1332,17 @@ function earlierUnfinished(unfinished) {
 		text: `The way of working before this runner started ${listOf([file, ...more])} and did not finish it. Settle that in its own record, so that it says finished or does not name the file at all, and start this runner again. Write nothing into ${RECORD} for it.`
 	};
 }
+function whoHolds(holders) {
+	if (holders === null) return "The database user of this program may not read which sessions those are.";
+	if (holders.length === 0) return "None of them has it open at this moment.";
+	return `These sessions have it open: ${holders.map(({ table, connection, user, host }) => `${connection} (${user}@${host}, ${table})`).join(", ")}.`;
+}
 function gaveUp(file, unit, tables, holders) {
-	const who = holders === null ? "The database user of this program may not read which sessions those are." : holders.length === 0 ? "None of them has it open at this moment." : `These sessions have it open: ${holders.map(({ table, connection, user, host }) => `${connection} (${user}@${host}, ${table})`).join(", ")}.`;
-	return `Other sessions kept ${tables.length === 0 ? "a table" : listOf(tables)} busy, so MySQL refused ${statementOf(file, unit)}\n${who} The statement has not happened, and what ran before it is on record. End those sessions or wait until they are done, and start the runner again. It goes on at this statement.`;
+	return `Other sessions kept ${tables.length === 0 ? "a table" : listOf(tables)} busy, so MySQL refused ${statementOf(file, unit)}\n${whoHolds(holders)} The statement has not happened, and what ran before it is on record. End those sessions or wait until they are done, and start the runner again. It goes on at this statement.`;
+}
+/** The statement has happened, and its row could not be marked finished. */
+function unrecorded(file, unit, holders) {
+	return `Other sessions kept ${RECORD} busy, so it could not be recorded that this has happened: ${statementOf(file, unit)}\n${whoHolds(holders)} End those sessions or wait until they are done, and run:\n${byHand.happened(file.name, unit)}\nThen start the runner again.`;
 }
 function refusedBy(file, unit, message) {
 	return `MySQL refused ${statementOf(file, unit)}\nMySQL said: ${message}\nThe statement changed nothing, and what ran before it is on record. Change the statement in this file, or the data it stumbles over, and start the runner again. It goes on at this statement.`;
@@ -1776,7 +1784,7 @@ var Turn = class {
 	}
 	async #unit(file, unit) {
 		try {
-			const ended = await this.#whileBusy(file, unit, async () => await this.#attempt(file, unit));
+			const ended = await this.#whileBusy(file, unit, async () => await this.#attempt(file, unit), { hasHappened: false });
 			if (ended !== void 0) return ended;
 		} catch (error) {
 			if (error instanceof HalfBlock) return halfBlock(file, unit, error);
@@ -1797,9 +1805,8 @@ var Turn = class {
 		}
 		if (unit.kind === "block" || unit.kind === "other") this.#tables.forget();
 		if (unit.kind === "session" || unit.kind === "data") return void 0;
-		return await this.#whileBusy(file, unit, async () => {
-			await this.#record.finish(file.name, unit);
-		});
+		const finish = async () => await this.#record.finish(file.name, unit);
+		return await this.#whileBusy(file, unit, finish, { hasHappened: true });
 	}
 	/** The unit once. Where MySQL refuses it, nothing of it is left, its row included. */
 	async #attempt(file, unit) {
@@ -1834,7 +1841,7 @@ var Turn = class {
 		}
 	}
 	/** Runs `work` until no busy table stops it, or for as long as the runner's patience lasts. */
-	async #whileBusy(file, unit, work) {
+	async #whileBusy(file, unit, work, { hasHappened }) {
 		for (;;) {
 			try {
 				await work();
@@ -1843,9 +1850,9 @@ var Turn = class {
 				if (!faultOf(error).isBusy) throw error;
 			}
 			const pause = this.#waits.busy(unit).next();
-			const { tables, holders } = await this.#busyTables(unit);
+			const { tables, holders } = await this.#busyTables(hasHappened ? null : unit);
 			if (pause === void 0) {
-				const text = gaveUp(file, unit, tables, holders);
+				const text = hasHappened ? unrecorded(file, unit, holders) : gaveUp(file, unit, tables, holders);
 				return {
 					kind: "busy",
 					file: file.name,
@@ -1872,8 +1879,12 @@ var Turn = class {
 			await this.#db.run("SELECT 1");
 		}
 	}
-	/** The tables of a unit that others have open, or all of its tables where that cannot be read. */
+	/** The tables of a unit that others have open, or all of its tables where that cannot be read. No unit is the record alone. */
 	async #busyTables(unit) {
+		if (unit === null) return {
+			tables: [RECORD],
+			holders: await holdersOf(this.#db, [RECORD])
+		};
 		const words = new Set(tokensOf(unit.text).map(nameIn));
 		const named = (await tableNames(this.#db)).filter((name) => words.has(name));
 		const tied = unit.kind === "structure" ? this.#tables.touched(structureOf(unit.text)) : [];
@@ -1911,6 +1922,7 @@ async function holdersOf(db, tables) {
 * whole sequence again on a new one, from the lock on, so there is one way in
 * and the record is all a run knows. What bounds that is the count of attempts
 * on a unit's row, and the runner's patience with a server that answers no unit.
+* A table or a row that is busy while no unit runs goes the same way.
 */
 async function runFiles(job) {
 	if (new Set(job.files.map(({ name }) => name)).size !== job.files.length) {
@@ -1925,7 +1937,8 @@ async function runFiles(job) {
 			const ended = await new Turn(job, db, waits).run();
 			if (ended !== "reconnect") return ended;
 		} catch (error) {
-			if (!faultOf(error).isLost) throw error;
+			const { isLost, isBusy } = faultOf(error);
+			if (!isLost && !isBusy) throw error;
 			const pause = waits.server.next();
 			if (pause === void 0) throw error;
 			if (pause > 0) {

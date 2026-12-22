@@ -1,13 +1,15 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
-import { slice } from "./migrator-database.ts";
+import { UP_WITHIN, serverIsUp, slice } from "./migrator-database.ts";
 import { root } from "./workflow.ts";
 
 /**
  * The built file, called as a program calls it, by each of the two programs
  * that run it. Everything else about the migrator is tested on its source.
  */
+
+beforeAll(serverIsUp, UP_WITHIN);
 
 const PROGRAM = `
 import { createConnection } from "mysql2/promise";

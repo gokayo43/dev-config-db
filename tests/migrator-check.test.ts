@@ -1,12 +1,14 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 
 import { checkOf } from "../migrator/check.ts";
 import type { AfterEach, CheckReport } from "../migrator/check.ts";
 import type { MigrationFile } from "../migrator/file.ts";
 
-import { file, quick, slice } from "./migrator-database.ts";
+import { UP_WITHIN, serverIsUp, file, quick, slice } from "./migrator-database.ts";
 
 /** What `check` says about files on an empty database, statement by statement. */
+
+beforeAll(serverIsUp, UP_WITHIN);
 
 async function checked(
   files: readonly MigrationFile[],

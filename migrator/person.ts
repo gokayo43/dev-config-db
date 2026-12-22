@@ -101,21 +101,32 @@ export function earlierUnfinished(unfinished: readonly string[]): NeedsPerson {
   };
 }
 
+function whoHolds(holders: readonly Holder[] | null): string {
+  if (holders === null)
+    return "The database user of this program may not read which sessions those are.";
+  if (holders.length === 0) return "None of them has it open at this moment.";
+  const each = holders.map(
+    ({ table, connection, user, host }) => `${connection} (${user}@${host}, ${table})`,
+  );
+  return `These sessions have it open: ${each.join(", ")}.`;
+}
+
 export function gaveUp(
   file: MigrationFile,
   unit: Unit,
   tables: readonly string[],
   holders: readonly Holder[] | null,
 ): string {
-  const who =
-    holders === null
-      ? "The database user of this program may not read which sessions those are."
-      : holders.length === 0
-        ? "None of them has it open at this moment."
-        : `These sessions have it open: ${holders
-            .map(({ table, connection, user, host }) => `${connection} (${user}@${host}, ${table})`)
-            .join(", ")}.`;
-  return `Other sessions kept ${tables.length === 0 ? "a table" : listOf(tables)} busy, so MySQL refused ${statementOf(file, unit)}\n${who} The statement has not happened, and what ran before it is on record. End those sessions or wait until they are done, and start the runner again. It goes on at this statement.`;
+  return `Other sessions kept ${tables.length === 0 ? "a table" : listOf(tables)} busy, so MySQL refused ${statementOf(file, unit)}\n${whoHolds(holders)} The statement has not happened, and what ran before it is on record. End those sessions or wait until they are done, and start the runner again. It goes on at this statement.`;
+}
+
+/** The statement has happened, and its row could not be marked finished. */
+export function unrecorded(
+  file: MigrationFile,
+  unit: Unit,
+  holders: readonly Holder[] | null,
+): string {
+  return `Other sessions kept ${RECORD} busy, so it could not be recorded that this has happened: ${statementOf(file, unit)}\n${whoHolds(holders)} End those sessions or wait until they are done, and run:\n${byHand.happened(file.name, unit)}\nThen start the runner again.`;
 }
 
 export function refusedBy(file: MigrationFile, unit: Unit, message: string): string {

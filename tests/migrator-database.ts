@@ -50,6 +50,16 @@ async function address(): Promise<ConnectionOptions & { readonly user: string }>
 
 let program: Promise<void> | undefined;
 
+/**
+ * Every file with a case on the server hands this to a `beforeAll`, so that the
+ * wait for the container is not held against whichever case comes first.
+ */
+export async function serverIsUp(): Promise<void> {
+  await (program ??= makeProgram());
+}
+
+export const UP_WITHIN = 180_000;
+
 async function makeProgram(): Promise<void> {
   const at = await address();
   const admin = await createConnection(at);
@@ -61,7 +71,7 @@ async function makeProgram(): Promise<void> {
 }
 
 export async function slice(...statements: readonly string[]): Promise<Slice> {
-  await (program ??= makeProgram());
+  await serverIsUp();
   const at = await address();
   const name = `migrator_${randomUUIDv7("hex").replaceAll("-", "")}`;
   const own = await createConnection(at);
