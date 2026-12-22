@@ -117,11 +117,12 @@ app boots against is the fresh one and is never touched by any of this.
 ## What it refuses
 
 - **A migration the base ref has that this branch rewrote**: its `.sql` file
-  changed, comments included, or gone; its journal entry gone; or the entry's
-  clock (`when`) or `breakpoints` changed. A renamed migration is one that is
-  gone. Every one of them is named in one run. An entry's `idx` and `version`
-  may change, since neither decides what runs, and so may a snapshot, a test
-  beside the migrations and a `.sql` file no journal names.
+  changed, comments included, or gone; its journal entry gone or given another
+  clock (`when`); or the landed entries listed in another order. A renamed
+  migration is one that is gone. Every one of them is named in one run. An
+  entry's `idx`, `version` and `breakpoints` may change, since nothing in the
+  migrator reads them, and so may a snapshot, a test beside the migrations and a
+  `.sql` file no journal names.
 - **A journal that cannot be read**, on either side. Without it there is no
   telling which migrations have run.
 - **A lineage the base ref carried that this tree does not have** — moved or

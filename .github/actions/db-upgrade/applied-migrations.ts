@@ -20,16 +20,15 @@ import { git } from "./repo.ts";
  */
 
 /**
- * What a journal says of a migration, as far as it decides what runs. An
- * entry's `idx` and `version` decide nothing, and a branch renumbers `idx` when
- * another migration lands beside its own.
+ * What a journal says of a migration, as far as it decides what runs: which
+ * file, and the clock a migrator records for it. The entries' order decides too,
+ * since a fresh database runs them in it. Nothing in drizzle's migrator reads
+ * `idx`, `version` or `breakpoints`, and a branch renumbers `idx` when its own
+ * migration is listed before one that landed first.
  */
 interface Entry {
   readonly tag: string;
-  /** The journal's clock, which is what a migrator records when it applies the entry. */
   readonly when: number;
-  /** Whether the file is run statement by statement, `undefined` where the entry does not say. */
-  readonly breakpoints: unknown;
 }
 
 /**
@@ -48,47 +47,35 @@ function entriesOf(journal: string): Entry[] | undefined {
   const entries: Entry[] = [];
   for (const whole of listed) {
     if (!isForeign(whole)) return undefined;
-    const { tag, when, breakpoints } = whole;
+    const { tag, when } = whole;
     if (typeof tag !== "string" || typeof when !== "number") return undefined;
-    entries.push({ tag, when, breakpoints });
+    entries.push({ tag, when });
   }
   return entries;
 }
 
 /**
- * The files under `dirs` that this branch's commit holds with other content
- * than `rev`, and whether each is gone. A rename is a file that is gone and a
- * file that is new, and a file whose mode alone changed is not here.
+ * The files under `dirs` that differ from `rev` in the checkout, which is what
+ * the migrator runs, and whether each is gone. A rename is a file that is gone
+ * and a file that is new.
  */
 async function changedSince(
   root: string,
   rev: string,
   dirs: readonly string[],
 ): Promise<Map<string, "changed" | "gone">> {
-  const args = [
-    "diff",
-    "--raw",
-    "--no-abbrev",
-    "--no-renames",
-    "--relative",
-    "-z",
-    rev,
-    "HEAD",
-    "--",
-    ...dirs,
-  ];
+  const args = ["diff", "--name-status", "--no-renames", "--relative", "-z", rev, "--", ...dirs];
   const ran = await git(root, args);
   if (!ran.ok) {
     throw new Error(
       `could not read what this branch changed in ${dirs.join(", ")}: \`git ${args.join(" ")}\` failed in ${root}`,
     );
   }
-  // `-z` writes `:<mode> <mode> <blob> <blob> <status>` and the path as two fields in turn.
+  // `-z` writes the status and the path as two fields in turn.
   const fields = ran.stdout.split("\0");
   const changed = new Map<string, "changed" | "gone">();
   for (let at = 0; at + 1 < fields.length; at += 2) {
-    const [, , was, is, status] = (fields[at] ?? "").split(" ");
-    if (was !== is) changed.set(fields[at + 1] ?? "", status === "D" ? "gone" : "changed");
+    changed.set(fields[at + 1] ?? "", fields[at] === "D" ? "gone" : "changed");
   }
   return changed;
 }
@@ -104,18 +91,30 @@ interface Journals {
   readonly branch: readonly Entry[];
 }
 
-/** What this branch did to one migration the base ref has, or nothing. */
-function rewrittenBy(
-  { dir, branch }: Journals,
-  { tag, when, breakpoints }: Entry,
+/** What this branch did to the migrations the base ref has in one lineage, each by name. */
+function rewrittenIn(
+  { dir, base, branch }: Journals,
   changed: ReadonlyMap<string, "changed" | "gone">,
 ): string[] {
-  const file = changed.get(`${dir}/${tag}.sql`);
-  const entry = branch.find((now) => now.tag === tag);
-  const faults = file === undefined ? [] : [`${tag}.sql is ${file}`];
-  if (entry === undefined) faults.push(`the journal no longer names ${tag}`);
-  else if (entry.when !== when || entry.breakpoints !== breakpoints)
-    faults.push(`the journal entry of ${tag} is changed`);
+  const now = new Map(branch.map(({ tag, when }) => [tag, when]));
+  const faults = base.flatMap(({ tag, when }) => {
+    const file = changed.get(`${dir}/${tag}.sql`);
+    const clock = now.get(tag);
+    return [
+      ...(file === undefined ? [] : [`${tag}.sql is ${file}`]),
+      ...(clock === undefined ? [`the journal no longer names ${tag}`] : []),
+      ...(clock === undefined || clock === when
+        ? []
+        : [`the journal gives ${tag} another \`when\``]),
+    ];
+  });
+
+  const had = new Set(base.map(({ tag }) => tag));
+  const order = branch.filter(({ tag }) => had.has(tag));
+  const moved = base.find(({ tag }, at) => order[at]?.tag !== tag);
+  if (order.length === base.length && moved !== undefined) {
+    faults.push(`the journal lists them in another order, from ${moved.tag} on`);
+  }
   return faults;
 }
 
@@ -128,7 +127,7 @@ export async function appliedMigrations(
   root: string,
   rev: string,
   lineages: readonly BaseLineage[],
-): Promise<{ applied: { dir: string; clocks: number[] }[]; problems: string[] }> {
+): Promise<{ named: { dir: string; clocks: number[] }[]; problems: string[] }> {
   const from = rev.slice(0, 7);
   const problems: string[] = [];
   const journals: Journals[] = [];
@@ -147,13 +146,13 @@ export async function appliedMigrations(
     lineages.map(({ dir }) => dir),
   );
   for (const lineage of journals) {
-    const faults = lineage.base.flatMap((entry) => rewrittenBy(lineage, entry, changed));
+    const faults = rewrittenIn(lineage, changed);
     if (faults.length > 0) {
       problems.push(
         `this branch rewrites migrations ${from} already has in ${lineage.dir}: ${faults.join("; ")}. A database that has run a migration never runs it again, so the change reaches fresh databases alone. Put each back as ${from} has it, comments included, and make the change in a new migration.`,
       );
     }
   }
-  const applied = journals.map(({ dir, base }) => ({ dir, clocks: base.map(({ when }) => when) }));
-  return { applied, problems };
+  const named = journals.map(({ dir, base }) => ({ dir, clocks: base.map(({ when }) => when) }));
+  return { named, problems };
 }

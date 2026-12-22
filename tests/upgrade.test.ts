@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
+import type { Verdict } from "../.github/actions/_lib/annotations.ts";
 import { upgradeGate } from "../.github/actions/db-upgrade/upgrade.ts";
 
 import { lineage, migratesFrom, type Migration, scripted } from "./lineage.ts";
@@ -57,7 +58,7 @@ for (const product of PRODUCTS) {
      * what an upgrade has to arrive at — so every case migrates the fresh
      * database first, exactly as the replay step does before this one runs.
      */
-    async function ran(repo: Repo): Promise<{ problems: readonly string[]; note?: string }> {
+    async function ran(repo: Repo): Promise<Verdict> {
       const url = await emptyDatabase(product);
       await repo.migrate(url);
       return await upgradeGate({
@@ -127,6 +128,10 @@ for (const product of PRODUCTS) {
 
       expect(verdict.problems).toHaveLength(1);
       expect(verdict.problems[0]).toContain("does not reach the schema a fresh database gets");
+      expect(verdict.problems[0]).toContain("it is a new one that a deployed database passes over");
+      // Never a refusal with nothing to show for itself: the log carries the
+      // line the two schemas part at.
+      expect(verdict.log).toContain("earlier");
     }, 120_000);
 
     /**

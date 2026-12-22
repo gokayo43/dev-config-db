@@ -254,12 +254,12 @@ export async function upgradeGate(asked: Upgrade): Promise<Verdict> {
     };
   }
 
-  const { applied, problems: rewritten } = await appliedMigrations(root, rev, lineages);
+  const { named, problems: rewritten } = await appliedMigrations(root, rev, lineages);
   if (rewritten.length > 0) return { problems: rewritten };
 
   const scratchName = scratchIn(root);
   return await inScratchDatabase(url, scratchName, async (scratch) => {
-    const unapplied = await upgraded(asked, rev, lineages, applied, scratch);
+    const unapplied = await upgraded(asked, rev, lineages, named, scratch);
     if (unapplied.length > 0) return { problems: unapplied };
 
     const reached = await schemaOf(
@@ -279,7 +279,7 @@ export async function upgradeGate(asked: Upgrade): Promise<Verdict> {
     return {
       log: changed.lines.join("\n"),
       problems: [
-        `a database built from ${rev.slice(0, 7)} and migrated by this branch does not reach the schema a fresh database gets — ${changed.headline}. A migration that has already been applied is never re-read, so editing one is the new schema on a fresh database and nothing at all on a deployed one: add a migration rather than changing one that has run.`,
+        `a database built from ${rev.slice(0, 7)} and migrated by this branch does not reach the schema a fresh database gets — ${changed.headline}. The migrations that have run are as they were, so it is a new one that a deployed database passes over or runs elsewhere in the order: a migrator that goes by the newest clock skips an entry whose \`when\` is not later than it. Give the new migration the newest \`when\`, unless a deployed database has run it already.`,
       ],
     };
   });

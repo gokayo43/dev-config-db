@@ -6,7 +6,7 @@ import { baseLineages } from "../.github/actions/db-upgrade/base-lineage.ts";
 
 import { lineage, type Migration } from "./lineage.ts";
 import { committed, headOf } from "./repo.ts";
-import { type Tree } from "./tree.ts";
+import { type Tree, without } from "./tree.ts";
 
 /**
  * A migration the base ref has stays as it is. Decided out of git and the
@@ -36,11 +36,6 @@ const LATER: Migration = {
 };
 
 const BASE = lineage("drizzle", THING, FILLED);
-
-/** `tree` without `path`. */
-function without(tree: Tree, path: string): Tree {
-  return Object.fromEntries(Object.entries(tree).filter(([held]) => held !== path));
-}
 
 /** What the check says of a branch that turns `base` into `branch`. */
 async function problemsOf(base: Tree, branch: Tree, project = "."): Promise<readonly string[]> {
@@ -93,13 +88,13 @@ const REWRITES: readonly {
     // One that compares files alone.
     what: "a journal entry given a later clock",
     branch: lineage("drizzle", THING, { ...FILLED, when: 2_500 }),
-    says: ["the journal entry of 0001_filled is changed"],
+    says: ["the journal gives 0001_filled another `when`"],
   },
   {
-    // One that compares the clock and not how the file is run.
-    what: "a journal entry given other breakpoints",
-    branch: { ...BASE, [JOURNAL]: (BASE[JOURNAL] ?? "").replace("true", "false") },
-    says: ["the journal entry of 0000_thing is changed"],
+    // One that looks each migration up by its name and never at its place.
+    what: "landed migrations listed in another order",
+    branch: lineage("drizzle", FILLED, THING),
+    says: ["the journal lists them in another order, from 0000_thing on"],
   },
 ];
 
@@ -151,27 +146,31 @@ test("a new migration, a snapshot, a test and a file no journal names may all ch
   expect(problems).toEqual([]);
 });
 
-/** What a branch does to the entries after its own when another migration lands beside it. */
-test("a journal entry that is only renumbered passes", async () => {
-  const problems = await problemsOf(BASE, {
-    ...BASE,
-    [JOURNAL]: (BASE[JOURNAL] ?? "").replace('"idx": 1', '"idx": 7'),
-  });
+/**
+ * What a branch does to a landed entry when it lists its own migration before
+ * it. Whether a deployed database runs that new one is not asked here.
+ */
+test("a landed entry that is only renumbered passes", async () => {
+  const problems = await problemsOf(BASE, lineage("drizzle", THING, LATER, FILLED));
 
   expect(problems).toEqual([]);
 });
 
-/** An unreadable journal read as an empty one names no migration to compare, and passes. */
-test("a journal that cannot be read is refused on whichever side it is", async () => {
-  const listless = { ...BASE, [JOURNAL]: '{"entries":{}}\n' };
-  const untagged = { ...BASE, [JOURNAL]: '{"entries":[{"when":1000}]}\n' };
-  const conflicted = { ...BASE, [JOURNAL]: `<<<<<<< ours\n${BASE[JOURNAL] ?? ""}` };
+const LISTLESS = { ...BASE, [JOURNAL]: '{"entries":{}}\n' };
+const UNTAGGED = { ...BASE, [JOURNAL]: '{"entries":[{"when":1000}]}\n' };
+const CONFLICTED = { ...BASE, [JOURNAL]: `<<<<<<< ours\n${BASE[JOURNAL] ?? ""}` };
 
-  expect((await problemsOf(listless, BASE))[0]).toContain("is not a migration journal");
-  expect((await problemsOf(BASE, untagged))[0]).toContain(
-    `${JOURNAL} on this branch is not a migration journal`,
-  );
-  expect((await problemsOf(BASE, conflicted))[0]).toContain(
-    `${JOURNAL} on this branch is not a migration journal`,
-  );
-});
+/** An unreadable journal read as an empty one names no migration to compare, and passes. */
+for (const { what, base, branch, whose } of [
+  { what: "a base journal without a list", base: LISTLESS, branch: BASE, whose: "" },
+  { what: "an entry without a tag", base: BASE, branch: UNTAGGED, whose: "this branch" },
+  { what: "a journal left in conflict", base: BASE, branch: CONFLICTED, whose: "this branch" },
+]) {
+  test(`${what} is refused as unreadable`, async () => {
+    const problems = await problemsOf(base, branch);
+
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain(`${JOURNAL} on ${whose}`);
+    expect(problems[0]).toContain("is not a migration journal");
+  });
+}
