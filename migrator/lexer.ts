@@ -32,6 +32,9 @@ export interface Token {
 /** The line some generators write between two statements. `-->` opens no comment in MySQL. */
 const BREAKPOINT = "--> statement-breakpoint";
 
+/** Some editors write it in front of a file, and it is no part of the first word. */
+const BYTE_ORDER_MARK = "\uFEFF";
+
 const SPACES = new Set([" ", "\t", "\n", "\v", "\f", "\r"]);
 
 function isWordCharacter(character: string): boolean {
@@ -115,7 +118,7 @@ function tokenAt(sql: string, at: number): { readonly kind: TokenKind; readonly 
 
 export function tokensOf(sql: string): readonly Token[] {
   const tokens: Token[] = [];
-  let at = 0;
+  let at = sql.startsWith(BYTE_ORDER_MARK) ? BYTE_ORDER_MARK.length : 0;
   let spaced = false;
   while (at < sql.length) {
     if (SPACES.has(sql.charAt(at))) {

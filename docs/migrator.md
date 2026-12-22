@@ -66,8 +66,9 @@ build:
 npm install https://codeload.github.com/gokayo43/dev-config-db/tar.gz/<commit sha>
 ```
 
-`mysql2` 3.9 or newer is the program's own dependency. The migrator runs under
-Node 22 or newer and under Bun.
+`mysql2` 3.22.2 or newer is the program's own dependency. An older one does not
+say of an error that the connection is gone, so the runner would throw where it
+now connects again. The migrator runs under Node 22 or newer and under Bun.
 
 ```ts
 import { migrate, migrationFile } from "dev-config-db/migrator";
@@ -110,13 +111,29 @@ if (outcome.kind !== "up-to-date") {
 - **`unchecked`** names the files that were written before the program had
   `check`. The runner trusts less in them: when it dies during a structure
   change in one of them and no table differs, it asks a person. The list may
-  only get shorter.
+  only get shorter. A statement in one of them can need the session it was
+  written for. After a stop or a cut-off the runner has a new session, so it asks
+  a person before a statement that comes after a variable, a temporary table or
+  another such setting, one inside a `LOCK TABLES` block included, and before one
+  that reads `LAST_INSERT_ID()` for a row inserted earlier in the file. A
+  statement that reads `ROW_COUNT()` or `FOUND_ROWS()` always needs a person, also
+  in `check`, because the runner's own statements stand between it and the one it
+  asks about. The runner sees what a statement says itself, and not what a
+  procedure it calls reads.
 - **`earlier`** says which files an earlier way of working finished in this
   database, and which it started and did not finish. It gets a connection to
   read that from. The runner takes the answer over in its own record once, and
-  never asks again. An unfinished file ends the run.
+  never asks again. An unfinished file ends the run. The names must be equal to
+  those of `files` to the letter, the ending included: the runner knows a file by
+  its name alone, and one it does not know as finished runs again. When not one
+  of the finished names is the name of a file, `migrate` and `status` throw
+  before anything is written.
 - **`tell`** hears what the runner is waiting for, which statement it runs and
-  which file it finished.
+  which file it finished. `running` is told before every try, so also after each
+  wait and each lost connection: once it is told, the statement may be at work
+  until the next event. A `waiting` for a busy table carries `holders`, the
+  sessions that have it open, or `null` where the database user may not read
+  that, so whoever watches can act before the 15 minutes are over.
 - **`signal`** ends a run between two statements and in every wait, never during
   a statement.
 
@@ -126,7 +143,7 @@ if (outcome.kind !== "up-to-date") {
 | -------------- | -------------------------------------------------------------------------------------- |
 | `up-to-date`   | Every file is done.                                                                    |
 | `busy`         | Other sessions kept a table busy for 15 minutes. It names them where the user may see. |
-| `refused`      | MySQL refused a statement, which changed nothing. It carries MySQL's error.            |
+| `refused`      | MySQL refused a statement. It carries MySQL's error.                                   |
 | `needs-person` | The runner cannot go on by itself.                                                     |
 | `stopped`      | `signal` ended it.                                                                     |
 
@@ -139,6 +156,12 @@ only reads and waits for nobody: `up-to-date`, `behind` with the files still to
 run, `running` while a runner holds the lock, or `cut-off` with the statement a
 runner died in.
 
+`recorded({ connect })` says which files the record of a database holds, also
+those the program does not have, as an older version on a newer database. It
+answers `finished`, the files that are done, and `unfinished`, every other file
+with a line. Both are empty where the runner has not worked yet. It only reads
+and waits for nobody.
+
 ### The file
 
 A file is SQL statements with `;` between them, or with the line
@@ -149,7 +172,8 @@ comment may change at any time.
 Every file starts with the same session: UTC, MySQL's own strict `sql_mode` and
 `foreign_key_checks` on. A file may set `time_zone` and `foreign_key_checks` for
 itself. When a run goes on in the middle of the file, those lines run again
-first, and the next file starts with the fixed values.
+first, and the next file starts with the fixed values. A byte order mark at the
+start of a file is left out.
 
 ## When it needs a person
 
@@ -161,24 +185,33 @@ afterwards. That line goes into `migration_statement` and is ready to paste.
 | It cannot tell whether a statement happened, or the connection died three times | Compare the tables it names with what the statement does. Run the line that says it happened, or the line that says it did not.    |
 | A `LOCK TABLES` block stopped halfway                                           | Undo by hand what ran and run the line that says it did not happen. Or finish the block by hand and run the line that says it did. |
 | A setting of the session is gone, such as a variable                            | Run the rest of the file by hand, together with what sets the session, and run the line that says the file is done.                |
+| A statement reads `LAST_INSERT_ID()` of a session that is gone                  | Run the rest of the file by hand with that row's id written in its place, and run the line that says the file is done.             |
+| A statement reads `ROW_COUNT()` or `FOUND_ROWS()`                               | Run the rest of the file by hand with the number written in its place, and run the line that says the file is done.                |
 | A statement that has run has another text in the file now                       | Put it in the file back as it was. What has to change goes into a new file. The database needs nothing.                            |
+| The runner died in a statement that is no longer in the file at that place      | Put it back as it was, and the runner finds out by itself. If you know that it did not happen, run the line that says so.          |
 | The earlier way of working left a file unfinished                               | Settle it in that way's own record, so that it says finished or does not name the file. Write nothing into `migration_statement`.  |
 
 Then start the runner again. It goes on where it stood.
 
 ## When MySQL refuses a statement
 
-`refused` means the statement changed nothing and the ones before it are on
-record. Repair the statement in its own file, or the data it stumbles over, and
-start the runner again. It goes on at that statement. The statements before it
-have run, so they stay as they are.
+After `refused` the statements before it are on record. A statement that changes
+rows, tables or indexes has changed nothing. One of another kind, which only a
+file in `unchecked` can hold, may have done a part of its work: a procedure keeps
+the rows it changed before it failed. The `text` says so where it can be.
+
+Repair the statement in its own file, or the data it stumbles over, and start the
+runner again. It goes on at that statement. The statements before it have run, so
+they stay as they are. Where the file needs the session that is gone, the runner
+cannot go on there, and the `text` says how to finish the file by hand.
 
 ## Check
 
 `check({ connect, files, unchecked, afterEach })` runs every file on an empty
 MySQL and says which statements the runner could not settle after a cut-off. Run
 it on every change, before a file reaches a database that matters. It throws when
-the database is not empty.
+the database is not empty, and then a view, a routine or a leftover
+`migration_statement` counts as much as a table.
 
 Each entry of `refusals` has the file, the statement's number, its line and a
 text that says what to write instead. It refuses:
@@ -192,7 +225,7 @@ text that says what to write instead. It refuses:
 | `SET` of anything but `time_zone` and `foreign_key_checks`, and either to `DEFAULT` or `SYSTEM`              | The value would come from the server, and another server may have another one.                                    |
 | `IF EXISTS` and `IF NOT EXISTS`                                                                              | They hide that a database differs from what the file expects.                                                     |
 | An engine other than InnoDB                                                                                  | It does not undo a statement that is cut off.                                                                     |
-| A database name in front of a table                                                                          | The runner knows only the database of its connection.                                                             |
+| The name of its own database in front of a table, and in a structure change that of any database             | The runner knows only the database of its connection.                                                             |
 | An index, unique key, foreign key or `CHECK` without a name                                                  | MySQL makes a name up that no later file can count on.                                                            |
 | A statement MySQL refuses                                                                                    | It would be refused on every database. The check ends there.                                                      |
 | What `afterEach` answers with a text                                                                         | It is the program's own question about the database, asked after every statement of a file not in `unchecked`.    |
@@ -202,4 +235,5 @@ Files in `unchecked` run and are refused nothing.
 `copies` is a notice and no refusal. It names each `ALTER TABLE` and
 `CREATE INDEX` that MySQL cannot do while others write to the table. Every write
 to that table waits until the statement is done, which on a large table takes
-long.
+long. A statement that demands `ALGORITHM=COPY`, `LOCK=SHARED` or
+`LOCK=EXCLUSIVE` itself is named too.

@@ -1,4 +1,97 @@
 import { Connection } from "mysql2/promise";
+/**
+ * What a statement of the kind "structure" says it does, in the words the
+ * settling function compares with the tables' definitions. A shape this file
+ * does not know comes out as `unknown`, which settles as "cannot tell", so a
+ * gap here costs a question and never a wrong answer.
+ */
+/** What a line of a table's definition can be about. An index, a unique key and the primary key are a `key`. */
+type What = "column" | "key" | "foreign key" | "check";
+interface TableName {
+  readonly name: string;
+  /** A database name stood in front of it. */
+  readonly isQualified: boolean;
+}
+type Clause =
+/** `parts` are the columns a key is made of. */
+{
+  readonly does: "add";
+  readonly what: Exclude<What, "foreign key">;
+  readonly name: string;
+  readonly parts: readonly string[];
+} | {
+  readonly does: "add";
+  readonly what: "foreign key";
+  readonly name: string;
+  readonly parts: readonly string[];
+  readonly references: TableName;
+} |
+/** `DROP CONSTRAINT` does not say which of the three it drops. */
+{
+  readonly does: "drop";
+  readonly what: What | "constraint";
+  readonly name: string;
+} | {
+  readonly does: "change";
+  readonly what: What | "constraint";
+  readonly name: string;
+} | {
+  readonly does: "rename";
+  readonly what: What;
+  readonly name: string;
+  readonly to: string;
+} |
+/** Adds something MySQL makes up a name for. */
+{
+  readonly does: "unnamed";
+  readonly what: Exclude<What, "foreign key">;
+} | {
+  readonly does: "unnamed";
+  readonly what: "foreign key";
+  readonly references: TableName;
+} |
+/** MySQL reads a `REFERENCES` beside a column and makes no foreign key of it. */
+{
+  readonly does: "nothing";
+  readonly references: TableName;
+} | {
+  readonly does: "unknown";
+};
+/** How MySQL is to do an `ALTER TABLE` or a `CREATE INDEX`, in capitals, where the statement says so itself. */
+interface Demands {
+  readonly algorithm: string | null;
+  readonly lock: string | null;
+}
+type Structure = {
+  readonly does: "create";
+  readonly table: TableName;
+  readonly like: TableName | null;
+  readonly clauses: readonly Clause[];
+  /** It says `IF NOT EXISTS`. */
+  readonly isConditional: boolean;
+} | {
+  readonly does: "drop";
+  readonly tables: readonly TableName[];
+  /** It says `IF EXISTS`. */
+  readonly isConditional: boolean;
+} | {
+  readonly does: "rename";
+  readonly pairs: readonly {
+    readonly from: TableName;
+    readonly to: TableName;
+  }[];
+} |
+/** Also an index made or dropped by a statement of its own, which `by` tells. `to` is the table's new name. */
+{
+  readonly does: "alter";
+  readonly by: "ALTER TABLE" | "CREATE INDEX" | "DROP INDEX";
+  readonly table: TableName;
+  readonly to: TableName | null;
+  readonly clauses: readonly Clause[];
+  readonly demands: Demands;
+} | {
+  readonly does: "unknown";
+};
 /** What the runner can promise about a unit; docs/migrator.md, "What it promises". */
 type UnitKind =
 /** Changes rows, and runs in one transaction with its row in the record. */
@@ -9,20 +102,33 @@ type UnitKind =
 "session" |
 /** `LOCK TABLES` to `UNLOCK TABLES`. */
 "block" | "other";
-/** What runs as one: a statement, or a locked block of them. */
-interface Unit {
+/** What a statement says about the one before it, which only the session knows. */
+type SessionRead =
+/** The id an earlier statement handed out. */
+"last id" |
+/** How many rows the very statement before it changed or found. */
+"last count";
+interface Statements {
   /** Its place in the file, counted from 1 over every statement. A block has the number of its first. */
   readonly number: number;
   /** The line of the file it starts on. */
   readonly line: number;
-  readonly kind: UnitKind;
   /** One statement, or every statement of a block. */
   readonly statements: readonly string[];
   readonly text: string;
   readonly hash: string;
-  /** What it did to the session is lost with the connection, so a run cannot go on after it. */
+  /** It sets something in the session that no line of the runner sets again. */
   readonly leavesSession: boolean;
+  /** What it reads of the statements before it. */
+  readonly reads: SessionRead | null;
 }
+/** What runs as one: a statement, or a locked block of them. */
+type Unit = Statements & ({
+  readonly kind: "structure";
+  readonly structure: Structure;
+} | {
+  readonly kind: Exclude<UnitKind, "structure">;
+});
 interface MigrationFile {
   readonly name: string;
   readonly units: readonly Unit[];
@@ -54,7 +160,7 @@ interface Busy extends Explained {
   /** Nothing where the database user may not read which sessions there are. */
   readonly holders: readonly Holder[] | null;
 }
-/** The statement changed nothing, and may be repaired in its own file. */
+/** The statement may be repaired in its own file. `text` says whether it can have left anything behind. */
 interface Refused extends Explained {
   readonly kind: "refused";
   readonly error: {
@@ -79,7 +185,11 @@ type Event = {
   readonly kind: "waiting";
   readonly for: "a busy table";
   readonly tables: readonly string[];
-} | {
+  /** Nothing where the database user may not read which sessions there are. */
+  readonly holders: readonly Holder[] | null;
+} |
+/** Told before every try, so also after each wait. */
+{
   readonly kind: "running";
   readonly file: string;
   readonly statement: number;
@@ -127,6 +237,15 @@ interface MigrateOptions {
   readonly tell: (event: Event) => void;
   readonly signal: AbortSignal;
 }
+/** The files a database has rows of, also those the caller does not have. */
+interface Recorded {
+  readonly finished: readonly string[];
+  /** Files of which something ran, or was about to, and that are not done. */
+  readonly unfinished: readonly string[];
+}
+interface RecordedOptions {
+  readonly connect: () => Promise<Connection>;
+}
 type Status = {
   readonly kind: "up-to-date";
 } | {
@@ -155,6 +274,8 @@ interface StatusOptions {
 export declare function migrate(options: MigrateOptions): Promise<Outcome>;
 /** Where the database stands. Reads only, and waits for no runner. */
 export declare function status(options: StatusOptions): Promise<Status>;
+/** Which files the record of a database holds. Reads only, and waits for no runner. */
+export declare function recorded(options: RecordedOptions): Promise<Recorded>;
 /** Runs every file on an empty database and says which statements a cut-off run could not go on from. */
 export declare function check(options: CheckOptions): Promise<CheckReport>;
-export type { AfterEach, Busy, CheckOptions, CheckReport, Earlier, Event, Holder, MigrateOptions, MigrationFile, NeedsPerson, Outcome, Place, Refused, Remark, Status, StatusOptions };
+export type { AfterEach, Busy, CheckOptions, CheckReport, Earlier, Event, Holder, MigrateOptions, MigrationFile, NeedsPerson, Outcome, Place, Recorded, RecordedOptions, Refused, Remark, Status, StatusOptions };

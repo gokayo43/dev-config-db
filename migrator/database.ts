@@ -76,6 +76,7 @@ export class Database {
     await this.#set([
       ...PRINTING,
       ["foreign_key_checks", 1],
+      ["last_insert_id", 0],
       ["lock_wait_timeout", this.#pace.waitSeconds],
       ["innodb_lock_wait_timeout", this.#pace.waitSeconds],
       ["autocommit", 1],

@@ -89,8 +89,8 @@ comment where a workflow carries it. The pin is the contract; the tag is the
 label. Nothing here is reached by a tag or a branch.
 
 **The migrator** is what `dev-config-db/migrator` exports: the runner of a
-program's own migration files on MySQL 8, with its `status` and its `check`. No
-gate here uses it, and "a journalled migrator" elsewhere on this page is
+program's own migration files on MySQL 8, with its `status`, its `recorded` and
+its `check`. No gate here uses it, and "a journalled migrator" elsewhere on this page is
 somebody else's. `docs/migrator.md` is its page.
 
 **A unit** is what the migrator runs and records as one: a statement, or a whole

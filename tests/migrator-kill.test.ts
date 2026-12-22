@@ -200,11 +200,15 @@ async function whole(
 
 const step = (what: number, pick = 0): Step => ({ what, pick });
 
-test("a run cut off anywhere is finished by the next one, as a run nobody cut off", async () => {
+/** What a run asks before it is at the unit it goes on at. */
+const TO_BEGIN = 20;
+
+test("a run cut off anywhere, and the next one again, is finished as a run nobody cut off", async () => {
   await check(
     asyncProperty(
       array(recordOf({ what: nat(NEW_FILE), pick: nat(9) }), { minLength: 3, maxLength: 8 }),
-      async (steps) => {
+      nat(),
+      async (steps, again) => {
         const files = historyOf(steps);
         await using empty = await slice();
         const report = await checkOf({ connect: empty.connect, files, unchecked: [] }, quick());
@@ -214,22 +218,30 @@ test("a run cut off anywhere is finished by the next one, as a run nobody cut of
         const kills = Array.from({ length: questions }, (_, index) => index + 1).flatMap((number) =>
           WAYS.map((way) => ({ number, way })),
         );
+        let diedTwice = 0;
         await eachOf(kills, async ({ number, way }) => {
           await using database = await slice();
           expect(await killed(database, files, way, (_sql, asked) => asked === number)).toBe(true);
-          const where = `killed ${way} question ${number}`;
+          // The next one asks what the first still had to, so that many questions reach into its work.
+          const second = 1 + ((again + number * 7) % (TO_BEGIN + questions - number));
+          const other = WAYS[(again + number) % WAYS.length] ?? way;
+          if (await killed(database, files, other, (_sql, asked) => asked === second)) {
+            diedTwice += 1;
+          }
+          const where = `killed ${way} question ${number}, then ${other} question ${second}`;
           expect({ where, ended: await migrated(database, files) }).toEqual({
             where,
             ended: { kind: "up-to-date" },
           });
           expect({ where, holds: await contents(database) }).toEqual({ where, holds });
         });
+        expect(diedTwice).toBeGreaterThan(0);
       },
     ),
     {
       numRuns: 3,
       reach: {
-        enters: (steps) => {
+        enters: (steps, _again) => {
           const text = historyOf(steps)
             .flatMap(({ units }) => units.map((unit) => unit.text))
             .join("\n");
@@ -240,9 +252,12 @@ test("a run cut off anywhere is finished by the next one, as a run nobody cut of
           ];
         },
         cases: {
-          "a table that holds rows": [[step(0), step(1, 3), step(2), step(5), step(3), step(9)]],
-          "a time in another zone": [[step(0), step(NEW_FILE), step(15, 1), step(5, 1), step(2)]],
-          "a renamed parent": [[step(0), step(0), step(11), step(13, 1), step(12), step(14)]],
+          "a table that holds rows": [[step(0), step(1, 3), step(2), step(5), step(3), step(9)], 0],
+          "a time in another zone": [
+            [step(0), step(NEW_FILE), step(15, 1), step(5, 1), step(2)],
+            1,
+          ],
+          "a renamed parent": [[step(0), step(0), step(11), step(13, 1), step(12), step(14)], 2],
         },
       },
     },
@@ -424,6 +439,59 @@ describe("a file from before the check", () => {
     expect(await database.ask("SELECT n FROM t")).toEqual([{ n: 6 }]);
   });
 
+  const IDS = [
+    "CREATE TABLE p (id int NOT NULL AUTO_INCREMENT, PRIMARY KEY (id))",
+    "CREATE TABLE c (p int NOT NULL)",
+    "INSERT INTO p VALUES (6)",
+  ];
+  const LINKED = [
+    file("1.sql", "INSERT INTO p VALUES (NULL)", "INSERT INTO c VALUES (LAST_INSERT_ID())"),
+  ];
+
+  test("links a row by its id where nobody cut it off, and asks for that id where somebody did", async () => {
+    await using uncut = await slice(...IDS);
+    expect(await migrated(uncut, LINKED)).toEqual({ kind: "up-to-date" });
+    expect(await uncut.ask("SELECT p FROM c")).toEqual([{ p: 7 }]);
+
+    await using database = await slice(...IDS);
+    await killedIn(database, LINKED, "INSERT INTO c", "before");
+    await database.ask("DELETE FROM migration_statement WHERE file = '1.sql' AND number = 2");
+    const ended = await migrated(database, LINKED);
+    expect(ended).toMatchObject({ kind: "needs-person", file: "1.sql", statement: 2 });
+    expect(textOf(ended)).toContain("in the place of LAST_INSERT_ID()");
+    expect(await database.ask("SELECT p FROM c")).toEqual([]);
+    for (const line of sqlIn(textOf(ended))) await database.ask(line);
+    expect(await migrated(database, LINKED)).toEqual({ kind: "up-to-date" });
+  });
+
+  test("never runs a statement that reads the count of the one before it", async () => {
+    await using database = await slice(T, "INSERT INTO t VALUES (1, 1), (2, 2)");
+    const files = [
+      file("1.sql", "UPDATE t SET n = n + 1", "INSERT INTO t VALUES (3, ROW_COUNT())"),
+    ];
+    const ended = await migrated(database, files);
+    expect(ended).toMatchObject({ kind: "needs-person", file: "1.sql", statement: 2 });
+    expect(textOf(ended)).toContain("the runner's own statements always stand between");
+    expect(await database.ask("SELECT n FROM t ORDER BY id")).toEqual([{ n: 2 }, { n: 3 }]);
+    for (const line of sqlIn(textOf(ended))) await database.ask(line);
+    expect(await migrated(database, files)).toEqual({ kind: "up-to-date" });
+  });
+
+  test("does not go on behind a variable that a locked block set", async () => {
+    await using database = await slice(T, "INSERT INTO t VALUES (1, 1)");
+    const files = [
+      file(
+        "1.sql",
+        "LOCK TABLES t WRITE",
+        "SET @by = 5",
+        "UNLOCK TABLES",
+        "UPDATE t SET n = n + 1",
+      ),
+    ];
+    await killedIn(database, files, "UPDATE t", "before");
+    expect(await migrated(database, files)).toMatchObject({ kind: "needs-person", statement: 4 });
+  });
+
   test("goes on behind a trigger, which leaves nothing in the session", async () => {
     await using database = await slice(T);
     const files = [
@@ -447,4 +515,19 @@ test("a statement that changed after the runner died in it is a question for a p
   expect(ended).toMatchObject({ kind: "needs-person", statement: 1 });
   expect(await tables(database)).toEqual(["t"]);
   expect(await columns(database, "t")).toEqual(["id", "n"]);
+});
+
+test("a statement that left the file after a runner died in it may have happened, and settles once it is back", async () => {
+  await using database = await slice(T);
+  const files = [file("1.sql", "UPDATE t SET n = 1", "ALTER TABLE t ADD COLUMN c int")];
+  await killedIn(database, files, "ALTER", "after");
+  const ended = await migrated(database, [file("1.sql", "UPDATE t SET n = 1")]);
+  expect(ended).toMatchObject({ kind: "needs-person", file: "1.sql", statement: 2 });
+  expect(textOf(ended)).toContain("Nobody knows whether it happened");
+  expect(textOf(ended)).not.toContain("has run");
+  expect(sqlIn(textOf(ended))).toEqual([
+    "DELETE FROM `migration_statement` WHERE `file` = '1.sql' AND `number` = 2;",
+  ]);
+  expect(await migrated(database, files)).toEqual({ kind: "up-to-date" });
+  expect(await columns(database, "t")).toEqual(["id", "n", "c"]);
 });

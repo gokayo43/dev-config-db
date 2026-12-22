@@ -124,6 +124,12 @@ describe("reading a file", () => {
     expect(only("UPDATE a SET n = 2").hash).not.toBe(hash);
   });
 
+  test("the mark some editors write in front of a file is no part of its first statement", () => {
+    const { kind, text } = only("\uFEFFCREATE TABLE a (id int)");
+    expect([kind, text]).toEqual(["structure", "CREATE TABLE a (id int)"]);
+    expect(only("UPDATE a SET t = '\uFEFF'").text).toBe("UPDATE a SET t = '\uFEFF'");
+  });
+
   test("two dashes without white space after them are two signs", () => {
     expect(only("UPDATE a SET n = 5--1").text).toBe("UPDATE a SET n = 5--1");
   });

@@ -1,6 +1,8 @@
 import { hashOf } from "./hash.ts";
 import { cutAt, isMark, keyword, lineAt, outerKeywords, render, tokensOf } from "./lexer.ts";
 import type { Token } from "./lexer.ts";
+import { structureOf } from "./structure.ts";
+import type { Structure } from "./structure.ts";
 
 /** What the runner can promise about a unit; docs/migrator.md, "What it promises". */
 type UnitKind =
@@ -14,20 +16,34 @@ type UnitKind =
   | "block"
   | "other";
 
-/** What runs as one: a statement, or a locked block of them. */
-export interface Unit {
+/** What a statement says about the one before it, which only the session knows. */
+type SessionRead =
+  /** The id an earlier statement handed out. */
+  | "last id"
+  /** How many rows the very statement before it changed or found. */
+  | "last count";
+
+interface Statements {
   /** Its place in the file, counted from 1 over every statement. A block has the number of its first. */
   readonly number: number;
   /** The line of the file it starts on. */
   readonly line: number;
-  readonly kind: UnitKind;
   /** One statement, or every statement of a block. */
   readonly statements: readonly string[];
   readonly text: string;
   readonly hash: string;
-  /** What it did to the session is lost with the connection, so a run cannot go on after it. */
+  /** It sets something in the session that no line of the runner sets again. */
   readonly leavesSession: boolean;
+  /** What it reads of the statements before it. */
+  readonly reads: SessionRead | null;
 }
+
+/** What runs as one: a statement, or a locked block of them. */
+export type Unit = Statements &
+  (
+    | { readonly kind: "structure"; readonly structure: Structure }
+    | { readonly kind: Exclude<UnitKind, "structure"> }
+  );
 
 export interface MigrationFile {
   readonly name: string;
@@ -40,6 +56,10 @@ const DATA = new Set(["INSERT", "REPLACE", "UPDATE", "DELETE"]);
 
 /** What an earlier statement of the same session left behind, read by calling it. */
 const SESSION_CALLS = new Set(["LAST_INSERT_ID", "ROW_COUNT", "FOUND_ROWS", "CONNECTION_ID"]);
+
+const LAST_ID = new Set(["LAST_INSERT_ID", "IDENTITY"]);
+
+const LAST_COUNT = new Set(["ROW_COUNT", "FOUND_ROWS"]);
 
 const SESSION_SETTINGS = new Set(["TIME_ZONE", "FOREIGN_KEY_CHECKS"]);
 
@@ -66,6 +86,9 @@ const OBJECTS = new Set([
 
 const STORED_PROGRAMS = new Set(["EVENT", "FUNCTION", "PROCEDURE", "TRIGGER"]);
 
+/** What a statement makes, alters or drops without a word to the session. What its body says runs later. */
+const OUTSIDE_SESSION = new Set([...STORED_PROGRAMS, "VIEW"]);
+
 function isAnyOf(token: Token | undefined, ...words: readonly string[]): boolean {
   return words.includes(keyword(token));
 }
@@ -80,7 +103,7 @@ function createsStoredProgram(tokens: readonly Token[]): boolean {
   return isAnyOf(tokens[0], "CREATE") && STORED_PROGRAMS.has(objectOf(tokens));
 }
 
-function readsSession(tokens: readonly Token[]): boolean {
+function usesSession(tokens: readonly Token[]): boolean {
   return tokens.some(
     (token, index) =>
       isMark(token, "@") || (SESSION_CALLS.has(keyword(token)) && isMark(tokens[index + 1], "(")),
@@ -91,7 +114,7 @@ function isData(tokens: readonly Token[]): boolean {
   const verb = isAnyOf(tokens[0], "WITH")
     ? outerKeywords(tokens).find((word) => DATA.has(word) || word === "SELECT")
     : keyword(tokens[0]);
-  return verb !== undefined && DATA.has(verb) && !readsSession(tokens);
+  return verb !== undefined && DATA.has(verb) && !usesSession(tokens);
 }
 
 /**
@@ -214,6 +237,16 @@ function statementsOf(sql: string): readonly (readonly Token[])[] {
   });
 }
 
+/** Whether a statement asks for one of these, by a call with nothing in it or as `@@name`. */
+function asksFor(tokens: readonly Token[], names: ReadonlySet<string>): boolean {
+  return tokens.some((token, index) => {
+    if (!names.has(keyword(token))) return false;
+    if (isMark(tokens[index + 1], "(") && isMark(tokens[index + 2], ")")) return true;
+    const start = isMark(tokens[index - 1], ".") ? index - 2 : index;
+    return isMark(tokens[start - 1], "@") && isMark(tokens[start - 2], "@");
+  });
+}
+
 function unitOf(
   kind: UnitKind,
   number: number,
@@ -222,16 +255,25 @@ function unitOf(
 ): Unit {
   const texts = statements.map(render);
   const text = texts.join(";\n");
-  const object = objectOf(statements[0] ?? []);
-  return {
+  const inner = kind === "block" ? statements.slice(1, -1) : statements;
+  const inSession = inner.filter((tokens) => !OUTSIDE_SESSION.has(objectOf(tokens)));
+  const reads = (names: ReadonlySet<string>): boolean =>
+    inSession.some((tokens) => asksFor(tokens, names));
+  // A session line runs again, but not one inside a block, which is never run again once it is done.
+  const leaving = kind === "block" ? ["session", "other"] : ["other"];
+  const said = {
     number,
     line,
-    kind,
     statements: texts,
     text,
     hash: hashOf(text),
-    leavesSession: kind === "other" && !STORED_PROGRAMS.has(object) && object !== "VIEW",
-  };
+    leavesSession: inSession.some((tokens) => leaving.includes(kindOf(tokens))),
+    // Inside a block nothing of the runner's own stands between two statements.
+    reads: kind !== "block" && reads(LAST_COUNT) ? "last count" : reads(LAST_ID) ? "last id" : null,
+  } as const;
+  return kind === "structure"
+    ? { ...said, kind, structure: structureOf(statements.flat()) }
+    : { ...said, kind };
 }
 
 const isTables = (token: Token | undefined): boolean => isAnyOf(token, "TABLE", "TABLES");

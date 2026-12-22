@@ -13,7 +13,7 @@ beforeAll(serverIsUp, UP_WITHIN);
 
 const PROGRAM = `
 import { createConnection } from "mysql2/promise";
-import { check, migrate, migrationFile, status } from ${JSON.stringify(join(root, "dist", "migrator.js"))};
+import { check, migrate, migrationFile, recorded, status } from ${JSON.stringify(join(root, "dist", "migrator.js"))};
 
 const { host, port, user, password, empty, database } = JSON.parse(process.env.AT);
 const to = (name) => () =>
@@ -32,6 +32,7 @@ const answers = {
     signal: new AbortController().signal,
   }),
   after: await status(shared),
+  recorded: await recorded(shared),
   events,
 };
 console.log(JSON.stringify(answers));
@@ -69,6 +70,7 @@ describe("the built migrator", () => {
         before: { kind: "behind", files: ["1.sql"], isEarlierToBeTakenOver: true },
         outcome: { kind: "up-to-date" },
         after: { kind: "up-to-date" },
+        recorded: { finished: ["1.sql"], unfinished: [] },
         events: ["running", "running", "finished"],
       });
       expect(await database.ask("SELECT id FROM a")).toEqual([{ id: 1 }]);

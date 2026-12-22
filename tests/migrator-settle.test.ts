@@ -2,12 +2,11 @@ import { describe, expect, test } from "bun:test";
 
 import { tableOf } from "../migrator/definition.ts";
 import type { Table } from "../migrator/definition.ts";
-import { hasLostSession, owes } from "../migrator/owed.ts";
-import type { Row } from "../migrator/owed.ts";
+import { lostFor, owes } from "../migrator/owed.ts";
+import type { Lost, Row } from "../migrator/owed.ts";
 import { PACE, Patience } from "../migrator/pace.ts";
 import { beforeOf, settle, touchedBy } from "../migrator/settle.ts";
 import type { Verdict } from "../migrator/settle.ts";
-import { structureOf } from "../migrator/structure.ts";
 
 import { file, quick } from "./migrator-database.ts";
 
@@ -42,13 +41,13 @@ type Tables = readonly (readonly [string, Table])[];
 
 function verdictOn(statement: string, was: Tables, is: Tables): Verdict {
   const [unit] = file("one.sql", statement).units;
-  if (unit === undefined) throw new Error("no unit");
+  if (unit?.kind !== "structure") throw new Error("no structure");
   const before = new Map(was);
   return settle({
     unit,
     hash: unit.hash,
     isUnchecked: false,
-    before: beforeOf(before, touchedBy(structureOf(unit.text), before)),
+    before: beforeOf(before, touchedBy(unit.structure, before)),
     now: new Map(is),
   });
 }
@@ -149,6 +148,29 @@ const VERDICTS: readonly (readonly [
     "ALTER TABLE a RENAME COLUMN id TO n, RENAME COLUMN n TO id",
     [A],
     [table("a", "`n` int NOT NULL", "`id` int DEFAULT NULL", "PRIMARY KEY (`n`)")],
+  ],
+  [
+    "a dropped foreign key leaves the index of its name",
+    "happened",
+    "ALTER TABLE c DROP CONSTRAINT fk",
+    [PARENT, CHILD],
+    [PARENT, table("c", ID, "`p` int DEFAULT NULL", KEY, "KEY `fk` (`p`)")],
+  ],
+  [
+    "the index of a foreign key's name is gone, and the foreign key is not",
+    "cannot tell",
+    "ALTER TABLE c DROP CONSTRAINT fk",
+    [PARENT, CHILD],
+    [
+      PARENT,
+      table(
+        "c",
+        ID,
+        "`p` int DEFAULT NULL",
+        KEY,
+        "CONSTRAINT `fk` FOREIGN KEY (`p`) REFERENCES `p` (`id`)",
+      ),
+    ],
   ],
   ["the new table is there", "happened", "CREATE TABLE a (id int)", [], [A]],
   [
@@ -258,19 +280,63 @@ describe("what a file still owes", () => {
     });
   });
 
-  test("a run cannot go on behind a statement that left something in the session", () => {
-    const after = (first: string): boolean => {
-      const later = file("one.sql", first, "UPDATE a SET n = 1");
-      const unit = later.units[1];
-      if (unit === undefined) throw new Error("no unit");
-      return hasLostSession(later, unit);
-    };
-    expect([after("SET @a = 1"), after("DROP TRIGGER t"), after("DROP TABLE a")]).toEqual([
-      true,
-      false,
-      false,
-    ]);
+  test("a statement a runner died in is missing where the file has no unit of its own there", () => {
+    const died = (number: number): Row => row(number, { isFinished: false });
+    expect(owes(owing, [row(2), row(3), died(4)])).toEqual({ is: "missing", number: 4 });
+    expect(owes(owing, [died(1)])).toEqual({ is: "missing", number: 1 });
+    const block = file("one.sql", "LOCK TABLES a WRITE", "DELETE FROM a", "UNLOCK TABLES");
+    expect(owes(block, [died(2)])).toEqual({ is: "missing", number: 2 });
   });
+});
+
+const INSERT = "INSERT INTO a VALUES (1)";
+const UPDATE = "UPDATE a SET n = 1";
+const LINK = "INSERT INTO b VALUES (LAST_INSERT_ID())";
+const COUNT = "INSERT INTO b VALUES (ROW_COUNT())";
+const locked = (...inside: readonly string[]): readonly string[] => [
+  "LOCK TABLES a WRITE",
+  ...inside,
+  "UNLOCK TABLES",
+];
+
+/** What the last unit of these statements misses in a session that began at statement `from`. */
+const LOST: readonly (readonly [
+  lost: Lost | null,
+  from: number,
+  ...statements: readonly string[],
+])[] = [
+  ["setting", 2, "SET @a = 1", UPDATE],
+  [null, 1, "SET @a = 1", UPDATE],
+  [null, 2, "DROP TRIGGER t", UPDATE],
+  [null, 2, "DROP TABLE a", UPDATE],
+  ["setting", 4, ...locked("SET @a = 1"), UPDATE],
+  // Alone this line would run again, and a block that is done never does.
+  ["setting", 4, ...locked("SET time_zone = '+05:00'"), UPDATE],
+  [null, 4, ...locked(UPDATE), UPDATE],
+  ["last id", 2, INSERT, LINK],
+  ["last id", 2, INSERT, UPDATE, LINK],
+  ["last id", 2, INSERT, "UPDATE a SET n = @@session.identity"],
+  ["last id", 2, INSERT, ...locked(LINK)],
+  [null, 1, INSERT, LINK],
+  [null, 2, "SET foreign_key_checks = 0", LINK],
+  // With something between the parentheses it sets the id and reads none.
+  [null, 2, INSERT, "UPDATE a SET n = LAST_INSERT_ID(n + 1)"],
+  ["last count", 1, UPDATE, COUNT],
+  ["last count", 1, UPDATE, "SET @found = FOUND_ROWS()"],
+  [null, 1, ...locked(UPDATE, COUNT)],
+  // Its body runs when it is called.
+  [null, 1, "CREATE PROCEDURE p() SELECT ROW_COUNT(), LAST_INSERT_ID()"],
+];
+
+describe("what a unit misses of the session it would have run in", () => {
+  for (const [lost, from, ...statements] of LOST) {
+    test(`${statements.join("; ")}, from ${from} on: ${lost ?? "nothing"}`, () => {
+      const cut = file("one.sql", ...statements);
+      const unit = cut.units.at(-1);
+      if (unit === undefined) throw new Error("no unit");
+      expect(lostFor(cut, unit, from)).toBe(lost);
+    });
+  }
 });
 
 test("the runner pauses longer each time, and gives up after a quarter of an hour", async () => {

@@ -25,7 +25,7 @@ export interface Busy extends Explained {
   readonly holders: readonly Holder[] | null;
 }
 
-/** The statement changed nothing, and may be repaired in its own file. */
+/** The statement may be repaired in its own file. `text` says whether it can have left anything behind. */
 export interface Refused extends Explained {
   readonly kind: "refused";
   readonly error: { readonly errno: number; readonly message: string };
@@ -45,7 +45,14 @@ export type Outcome =
 
 export type Event =
   | { readonly kind: "waiting"; readonly for: "another runner" | "the database" }
-  | { readonly kind: "waiting"; readonly for: "a busy table"; readonly tables: readonly string[] }
+  | {
+      readonly kind: "waiting";
+      readonly for: "a busy table";
+      readonly tables: readonly string[];
+      /** Nothing where the database user may not read which sessions there are. */
+      readonly holders: readonly Holder[] | null;
+    }
+  /** Told before every try, so also after each wait. */
   | {
       readonly kind: "running";
       readonly file: string;

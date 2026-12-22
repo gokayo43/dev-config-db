@@ -11,6 +11,9 @@ export interface Fault {
   readonly isBusy: boolean;
 }
 
+/** MySQL's answer about a table there is not. */
+export const NO_SUCH_TABLE = 1146;
+
 /** What MySQL answers about the session or the server rather than about the statement. */
 const GONE = new Set([
   1040, // too many connections

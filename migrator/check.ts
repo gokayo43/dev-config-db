@@ -1,17 +1,17 @@
 import type { Connection } from "mysql2/promise";
 
-import { Database } from "./database.ts";
+import { Database, textIn } from "./database.ts";
 import { faultOf } from "./faults.ts";
 import type { MigrationFile, Unit } from "./file.ts";
-import { keyword, tokensOf } from "./lexer.ts";
+import { isMark, nameIn, tokensOf } from "./lexer.ts";
 import type { Place } from "./outcome.ts";
 import type { Pace } from "./pace.ts";
-import { refusedByText } from "./rules.ts";
+import { NO_DATABASE, refusedByText } from "./rules.ts";
 import { runFiles } from "./run.ts";
-import { beforeOf, settle, touchedBy } from "./settle.ts";
-import type { Reading } from "./settle.ts";
-import { structureOf } from "./structure.ts";
-import { readAll, tableNames } from "./tables.ts";
+import { settle } from "./settle.ts";
+import type { Verdict } from "./settle.ts";
+import { isSameName } from "./structure.ts";
+import { holdings, readAll } from "./tables.ts";
 
 export interface Remark extends Place {
   /** The line of the file the statement starts on. */
@@ -39,47 +39,70 @@ export interface CheckOptions {
 const COPIES =
   "MySQL cannot do this while others write to the table, so every write to it waits until the statement is done, which on a large table takes long. Where that matters, look for a statement that MySQL does in place, or run it at a quiet hour.";
 
+/** What a statement lets others do meanwhile, by what it demands itself, or the text that asks MySQL. */
+type Meanwhile = "writes go on" | "writes wait" | { readonly asks: string };
+
 /**
- * The statement with a demand that writes go on during it, or nothing where the
- * question has no use: a table that only gets another name is not read at all.
+ * A demand of the statement's own is never replaced, since MySQL has to refuse
+ * here what it would refuse later. A table that only gets another name is not
+ * read at all, and dropping an index changes no row, so neither is asked about.
  */
-function inPlace(text: string): string | undefined {
-  const { act } = structureOf(text);
-  if (act.does !== "alter" || act.clauses.length === 0) return undefined;
-  switch (keyword(tokensOf(text)[0])) {
-    case "ALTER":
-      return `${text}, ALGORITHM=INPLACE, LOCK=NONE`;
-    case "CREATE":
-      return `${text} ALGORITHM=INPLACE LOCK=NONE`;
-    default:
-      return undefined;
-  }
+function meanwhile(unit: Unit): Meanwhile {
+  if (unit.kind !== "structure" || unit.structure.does !== "alter") return "writes go on";
+  const { by, clauses, demands } = unit.structure;
+  const { algorithm, lock } = demands;
+  if (algorithm === "COPY" || lock === "SHARED" || lock === "EXCLUSIVE") return "writes wait";
+  if (algorithm === "INSTANT" || lock === "NONE") return "writes go on";
+  if (by === "DROP INDEX" || clauses.length === 0) return "writes go on";
+  const more = [
+    ...(algorithm === null ? ["ALGORITHM=INPLACE"] : []),
+    ...(lock === null ? ["LOCK=NONE"] : []),
+  ];
+  return { asks: [unit.text, ...more].join(by === "ALTER TABLE" ? ", " : " ") };
 }
 
-function unsettled(before: Reading, now: Reading): string {
-  const isSame =
-    before.size === now.size &&
-    [...before].every(([name, { hash }]) => now.get(name)?.hash === hash);
-  return isSame
-    ? "It leaves every table's definition as it was, so a run that is cut off here cannot tell whether it happened. Leave it out where it changes nothing. Swap two names through a third one, in statements of their own."
-    : "The runner cannot tell from the tables' definitions that this statement did what it says, so a run that is cut off here would need a person. Write it as one or more statements that each add, drop, change or rename columns, indexes, constraints or tables by name.";
-}
+const UNSETTLED: { readonly [Kind in Exclude<Verdict, "happened">]: string } = {
+  "did not happen":
+    "It leaves every table's definition as it was, so a run that is cut off here cannot tell whether it happened. Leave it out where it changes nothing. Swap two names through a third one, in statements of their own.",
+  "cannot tell":
+    "The runner cannot tell from the tables' definitions that this statement did what it says, so a run that is cut off here would need a person. Write it as one or more statements that each add, drop, change or rename columns, indexes, constraints or tables by name.",
+};
 
-async function requireEmpty(connect: CheckOptions["connect"], pace: Pace): Promise<void> {
+/** The name of the check's own database, which has to be empty. */
+async function emptyDatabase(connect: CheckOptions["connect"], pace: Pace): Promise<string> {
   const db = new Database(await connect(), pace);
   try {
-    const [first] = await tableNames(db);
+    const [first] = await holdings(db);
     if (first !== undefined) {
-      throw new Error(`check needs an empty database, and this one has the table ${first}`);
+      throw new Error(
+        `check needs an empty database, and this one has the ${first.what} ${first.name}`,
+      );
     }
+    const [row] = await db.rows("SELECT COALESCE(DATABASE(), '') AS name");
+    return textIn(row, "name");
   } finally {
     await db.close();
   }
 }
 
+/**
+ * Whether the text writes the check's own database in front of something that is
+ * in it. A name before a dot is a table's or its alias's as often, so the text
+ * alone cannot tell, and MySQL itself refuses a database there is not.
+ */
+async function namesDatabase(db: Database, own: string, text: string): Promise<boolean> {
+  const tokens = tokensOf(text);
+  const behind = tokens.flatMap((token, index) => {
+    const isOwn = isMark(tokens[index + 1], ".") && isSameName(nameIn(token) ?? "", own);
+    return isOwn ? (nameIn(tokens[index + 2]) ?? []) : [];
+  });
+  if (behind.length === 0) return false;
+  return (await holdings(db)).some(({ name }) => behind.some((each) => isSameName(each, name)));
+}
+
 export async function checkOf(options: CheckOptions, pace: Pace): Promise<CheckReport> {
   const { connect, files, afterEach } = options;
-  await requireEmpty(connect, pace);
+  const own = await emptyDatabase(connect, pace);
   const unchecked = new Set(options.unchecked);
   const refusals: Remark[] = [];
   const copies: Remark[] = [];
@@ -95,8 +118,8 @@ export async function checkOf(options: CheckOptions, pace: Pace): Promise<CheckR
   const isRefused = ({ name }: MigrationFile, { number }: Unit): boolean =>
     refusals.some(({ file, statement }) => file === name && statement === number);
 
-  /** Every table as it was after the last statement; nothing where one ran that nobody asks about. */
-  let last: Reading | null = null;
+  /** The tables of another engine that have been refused, each at the statement that showed it first. */
+  const others = new Set<string>();
 
   const outcome = await runFiles({
     connect,
@@ -107,41 +130,38 @@ export async function checkOf(options: CheckOptions, pace: Pace): Promise<CheckR
     tell: () => undefined,
     signal: new AbortController().signal,
     pace,
+    // Each table's engine is looked at after the statement that makes it.
+    begin: async () => await Promise.resolve(),
     send: async (db, file, unit, text) => {
-      if (unit.kind !== "structure" || unchecked.has(file.name)) return await db.run(text);
-      last ??= await readAll(db);
-      const asked = inPlace(text);
-      if (asked !== undefined) {
+      const how = unchecked.has(file.name) ? "writes go on" : meanwhile(unit);
+      if (typeof how === "object") {
         try {
-          return await db.run(asked);
+          return await db.run(how.asks);
         } catch (error) {
           if (faultOf(error).errno === null) throw error;
         }
       }
       await db.run(text);
-      if (asked !== undefined) remark(copies, file, unit, COPIES);
+      if (how !== "writes go on") remark(copies, file, unit, COPIES);
     },
-    after: async (db, file, unit) => {
-      if (unchecked.has(file.name)) {
-        last = null;
-        return;
+    after: async (db, file, unit, before) => {
+      if (unchecked.has(file.name)) return;
+      if (unit.kind === "data" && (await namesDatabase(db, own, unit.text))) {
+        remark(refusals, file, unit, NO_DATABASE);
       }
-      if (unit.kind === "structure" && last !== null) {
-        const before = last;
+      if (unit.kind === "structure") {
         const now = await readAll(db);
-        last = now;
-        const verdict = settle({
-          unit,
-          hash: unit.hash,
-          isUnchecked: false,
-          before: beforeOf(before, touchedBy(structureOf(unit.text), before)),
-          now,
-        });
+        for (const [name, { engine }] of now) {
+          if (engine === "InnoDB" || others.has(name)) continue;
+          others.add(name);
+          const text = `The table ${name} has the engine ${engine}, which does not undo a statement that is cut off. Leave the engine out or write ENGINE=InnoDB.`;
+          remark(refusals, file, unit, text);
+        }
+        const verdict = settle({ unit, hash: unit.hash, isUnchecked: false, before, now });
         if (verdict !== "happened" && !isRefused(file, unit)) {
-          remark(refusals, file, unit, unsettled(before, now));
+          remark(refusals, file, unit, UNSETTLED[verdict]);
         }
       }
-      if (unit.kind === "block" || unit.kind === "other") last = null;
       const answer = await afterEach?.(db.connection, { file: file.name, statement: unit.number });
       if (typeof answer === "string") remark(refusals, file, unit, answer);
     },

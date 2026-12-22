@@ -1,5 +1,7 @@
 import type { MigrationFile, Unit } from "./file.ts";
 import type { Holder, NeedsPerson } from "./outcome.ts";
+import { lostFor } from "./owed.ts";
+import type { Lost } from "./owed.ts";
 import { byHand, RECORD } from "./record.ts";
 
 /** Every text a person reads when a run ends before it is done. */
@@ -20,7 +22,7 @@ function listOf(names: readonly string[]): string {
 }
 
 function twoLines(file: MigrationFile, unit: Unit): string {
-  return `If it happened, run:\n${byHand.happened(file.name, unit)}\nIf it did not, run:\n${byHand.didNotHappen(file.name, unit)}\nThen start the runner again.`;
+  return `If it happened, run:\n${byHand.happened(file.name, unit)}\nIf it did not, run:\n${byHand.didNotHappen(file.name, unit.number)}\nThen start the runner again.`;
 }
 
 function asking(file: MigrationFile, statement: number, text: string): NeedsPerson {
@@ -71,15 +73,45 @@ export function halfBlock(
   return asking(
     file,
     unit.number,
-    `${how}Either undo what ran by hand and then run:\n${byHand.didNotHappen(file.name, unit)}\nOr finish the block by hand and then run:\n${byHand.happened(file.name, unit)}\nThen start the runner again.`,
+    `${how}Either undo what ran by hand and then run:\n${byHand.didNotHappen(file.name, unit.number)}\nOr finish the block by hand and then run:\n${byHand.happened(file.name, unit)}\nThen start the runner again.`,
   );
 }
 
-export function sessionGone(file: MigrationFile, unit: Unit): NeedsPerson {
+/** Why a unit cannot run in a session that has not what it needs, and what a person puts in its place. */
+const LOST: { readonly [Kind in Lost]: { readonly why: string; readonly instead: string } } = {
+  setting: {
+    why: "A statement before it in this file may have set something in the session, such as a variable, and that is gone with the session.",
+    instead: "together with what sets the session before it",
+  },
+  "last id": {
+    why: "It reads LAST_INSERT_ID(), which MySQL answers only in the session that inserted the row, and that session may be gone.",
+    instead: "with that row's id in the place of LAST_INSERT_ID()",
+  },
+  "last count": {
+    why: "It reads ROW_COUNT() or FOUND_ROWS(), which tell about the statement right before it, and the runner's own statements always stand between the two.",
+    instead:
+      "with the number itself in the place of that call. It is how many rows the statement before it changed or found",
+  },
+};
+
+function restByHand(file: MigrationFile, unit: Unit, lost: Lost): string {
+  return `Run the rest of the file by hand from statement ${unit.number} on, ${LOST[lost].instead}. Then run:\n${byHand.done(file.name)}\nThen start the runner again.`;
+}
+
+export function sessionGone(file: MigrationFile, unit: Unit, lost: Lost): NeedsPerson {
   return asking(
     file,
     unit.number,
-    `An earlier run ended before ${statementOf(file, unit)}\nA statement before it in this file may have set something in that run's own session, such as a variable, and that is gone with the session. Everything before statement ${unit.number} has happened. Run the rest of the file by hand from statement ${unit.number} on, together with what sets the session before it, and then run:\n${byHand.done(file.name)}\nThen start the runner again.`,
+    `The runner cannot run ${statementOf(file, unit)}\n${LOST[lost].why} Everything before statement ${unit.number} has happened. ${restByHand(file, unit, lost)}`,
+  );
+}
+
+/** A runner died in a statement that is not in the file any more. */
+export function statementGone(file: MigrationFile, statement: number): NeedsPerson {
+  return asking(
+    file,
+    statement,
+    `A runner died during statement ${statement} of ${file.name}, and the file no longer has that statement in that place. Nobody knows whether it happened. Put the statement back in the file as it was and start the runner again, which then finds out by itself. If you know that it did not happen, you can leave it out of the file and run:\n${byHand.didNotHappen(file.name, statement)}\nThen start the runner again.`,
   );
 }
 
@@ -111,13 +143,30 @@ function whoHolds(holders: readonly Holder[] | null): string {
   return `These sessions have it open: ${each.join(", ")}.`;
 }
 
+/** What a statement that MySQL refused has done. */
+function unitLeft({ kind }: Unit): string {
+  const left =
+    kind === "other"
+      ? "It may have done a part of its work before that, as a procedure does that changes rows and then fails. Look for that and undo it before the statement runs again."
+      : "The statement changed nothing.";
+  return `${left} What ran before it is on record.`;
+}
+
+/** What the next run does after this one ended at `unit`. */
+function nextRun(file: MigrationFile, unit: Unit): string {
+  const lost = lostFor(file, unit, unit.number);
+  return lost === null
+    ? "Start the runner again, and it goes on at this statement."
+    : `The runner cannot go on at this statement. ${LOST[lost].why} ${restByHand(file, unit, lost)}`;
+}
+
 export function gaveUp(
   file: MigrationFile,
   unit: Unit,
   tables: readonly string[],
   holders: readonly Holder[] | null,
 ): string {
-  return `Other sessions kept ${tables.length === 0 ? "a table" : listOf(tables)} busy, so MySQL refused ${statementOf(file, unit)}\n${whoHolds(holders)} The statement has not happened, and what ran before it is on record. End those sessions or wait until they are done, and start the runner again. It goes on at this statement.`;
+  return `Other sessions kept ${tables.length === 0 ? "a table" : listOf(tables)} busy, so MySQL refused ${statementOf(file, unit)}\n${whoHolds(holders)} ${unitLeft(unit)} End those sessions or wait until they are done. ${nextRun(file, unit)}`;
 }
 
 /** The statement has happened, and its row could not be marked finished. */
@@ -130,5 +179,5 @@ export function unrecorded(
 }
 
 export function refusedBy(file: MigrationFile, unit: Unit, message: string): string {
-  return `MySQL refused ${statementOf(file, unit)}\nMySQL said: ${message}\nThe statement changed nothing, and what ran before it is on record. Change the statement in this file, or the data it stumbles over, and start the runner again. It goes on at this statement.`;
+  return `MySQL refused ${statementOf(file, unit)}\nMySQL said: ${message}\n${unitLeft(unit)} Change the statement in this file, or the data it stumbles over. ${nextRun(file, unit)}`;
 }

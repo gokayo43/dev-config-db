@@ -82,6 +82,7 @@ var Database = class {
 		await this.#set([
 			...PRINTING,
 			["foreign_key_checks", 1],
+			["last_insert_id", 0],
 			["lock_wait_timeout", this.#pace.waitSeconds],
 			["innodb_lock_wait_timeout", this.#pace.waitSeconds],
 			["autocommit", 1]
@@ -118,7 +119,6 @@ var Database = class {
 		await this.connection.end();
 	}
 };
-// migrator/faults.ts
 /** What MySQL answers about the session or the server rather than about the statement. */
 const GONE = /* @__PURE__ */ new Set([
 	1040,
@@ -161,6 +161,8 @@ function faultOf(error) {
 // migrator/lexer.ts
 /** The line some generators write between two statements. `-->` opens no comment in MySQL. */
 const BREAKPOINT = "--> statement-breakpoint";
+/** Some editors write it in front of a file, and it is no part of the first word. */
+const BYTE_ORDER_MARK = "﻿";
 const SPACES = /* @__PURE__ */ new Set([
 	" ",
 	"	",
@@ -256,7 +258,7 @@ function tokenAt(sql, at) {
 }
 function tokensOf(sql) {
 	const tokens = [];
-	let at = 0;
+	let at = sql.startsWith(BYTE_ORDER_MARK) ? 1 : 0;
 	let spaced = false;
 	while (at < sql.length) {
 		if (SPACES.has(sql.charAt(at))) {
@@ -330,6 +332,465 @@ function outerKeywords(tokens) {
 function hashOf(text) {
 	return createHash("sha256").update(text).digest("hex");
 }
+// migrator/structure.ts
+/** The name MySQL gives every primary key. */
+const PRIMARY = "PRIMARY";
+const UNKNOWN = { does: "unknown" };
+/** The tables these clauses point at with a `REFERENCES`. */
+function pointedAt(clauses) {
+	return clauses.flatMap((clause) => "references" in clause ? [clause.references] : []);
+}
+/** Every table a statement names in a table's place. */
+function tablesOf(structure) {
+	switch (structure.does) {
+		case "create": return [
+			structure.table,
+			...listed(structure.like),
+			...pointedAt(structure.clauses)
+		];
+		case "drop": return structure.tables;
+		case "rename": return structure.pairs.flatMap(({ from, to }) => [from, to]);
+		case "alter": return [
+			structure.table,
+			...listed(structure.to),
+			...pointedAt(structure.clauses)
+		];
+		case "unknown": return [];
+	}
+}
+/** The tokens of one statement or one clause, taken from the front. */
+var Cursor = class {
+	#tokens;
+	#at = 0;
+	constructor(tokens) {
+		this.#tokens = tokens;
+	}
+	/** The next word, taken, where it is one of these. */
+	takes(...words) {
+		const here = keyword(this.#tokens[this.#at]);
+		const word = words.find((each) => each === here);
+		if (word !== void 0) this.#at += 1;
+		return word;
+	}
+	isAt(...words) {
+		return words.includes(keyword(this.#tokens[this.#at]));
+	}
+	isAtGroup() {
+		return isMark(this.#tokens[this.#at], "(");
+	}
+	name() {
+		const name = nameIn(this.#tokens[this.#at]);
+		if (name !== void 0) this.#at += 1;
+		return name;
+	}
+	table() {
+		const first = this.name();
+		if (first === void 0 || !isMark(this.#tokens[this.#at], ".")) return first === void 0 ? void 0 : {
+			name: first,
+			isQualified: false
+		};
+		this.#at += 1;
+		const last = this.name();
+		return last === void 0 ? void 0 : {
+			name: last,
+			isQualified: true
+		};
+	}
+	/** What stands between the parenthesis here and the one that closes it. */
+	group() {
+		if (!this.isAtGroup()) return [];
+		const start = this.#at + 1;
+		let open = 0;
+		while (this.#at < this.#tokens.length) {
+			const token = this.#tokens[this.#at];
+			this.#at += 1;
+			if (isMark(token, "(")) open += 1;
+			if (isMark(token, ")")) open -= 1;
+			if (open === 0) return this.#tokens.slice(start, this.#at - 1);
+		}
+		return this.#tokens.slice(start);
+	}
+	skip() {
+		this.#at += 1;
+	}
+	rest() {
+		return this.#tokens.slice(this.#at);
+	}
+};
+/** The columns a key is made of. A part that is an expression names none. */
+function partsOf$1(group) {
+	return cutAt(group, ",").flatMap((part) => nameIn(part[0]) ?? []);
+}
+/** A key from its own name on. `symbol` is the name a `CONSTRAINT` in front gave it. */
+function keyOf(cursor, symbol) {
+	const own = cursor.isAtGroup() || cursor.isAt("USING") ? void 0 : cursor.name();
+	if (cursor.takes("USING") !== void 0) cursor.name();
+	const parts = partsOf$1(cursor.group());
+	const name = own ?? symbol;
+	return name === void 0 ? {
+		does: "unnamed",
+		what: "key"
+	} : {
+		does: "add",
+		what: "key",
+		name,
+		parts
+	};
+}
+/** A foreign key from its `REFERENCES` on, by what the statement calls it. */
+function pointing(cursor, clause) {
+	const references = cursor.takes("REFERENCES") === void 0 ? void 0 : cursor.table();
+	return references === void 0 ? UNKNOWN : clause(references);
+}
+/** What a column's own definition adds beside the column. */
+function besideColumn(column, definition) {
+	const clauses = [];
+	const cursor = new Cursor(definition);
+	let symbol;
+	while (cursor.rest().length > 0) if (cursor.isAtGroup()) cursor.group();
+	else if (cursor.takes("CONSTRAINT") !== void 0) symbol = cursor.isAt("CHECK") ? void 0 : cursor.name();
+	else if (cursor.takes("CHECK") !== void 0) {
+		clauses.push(symbol === void 0 ? {
+			does: "unnamed",
+			what: "check"
+		} : {
+			does: "add",
+			what: "check",
+			name: symbol,
+			parts: []
+		});
+		symbol = void 0;
+	} else if (cursor.takes("UNIQUE", "SERIAL") !== void 0) {
+		cursor.takes("KEY");
+		clauses.push({
+			does: "unnamed",
+			what: "key"
+		});
+	} else if (cursor.takes("PRIMARY", "KEY") !== void 0) {
+		cursor.takes("KEY");
+		clauses.push({
+			does: "add",
+			what: "key",
+			name: PRIMARY,
+			parts: [column]
+		});
+	} else if (cursor.isAt("REFERENCES")) clauses.push(pointing(cursor, (references) => ({
+		does: "nothing",
+		references
+	})));
+	else cursor.skip();
+	return clauses;
+}
+function listed(item) {
+	return item === void 0 || item === null ? [] : [item];
+}
+/**
+* One element between the parentheses of a `CREATE TABLE`, which is also what
+* follows an `ADD` and what `SHOW CREATE TABLE` prints a line of.
+*/
+function elementOf(tokens) {
+	const cursor = new Cursor(tokens);
+	let symbol;
+	if (cursor.takes("CONSTRAINT") !== void 0) symbol = cursor.isAt("PRIMARY", "UNIQUE", "FOREIGN", "CHECK") ? void 0 : cursor.name();
+	switch (cursor.takes("PRIMARY", "UNIQUE", "FULLTEXT", "SPATIAL", "INDEX", "KEY", "FOREIGN", "CHECK")) {
+		case "PRIMARY":
+			cursor.takes("KEY");
+			if (cursor.takes("USING") !== void 0) cursor.name();
+			return [{
+				does: "add",
+				what: "key",
+				name: PRIMARY,
+				parts: partsOf$1(cursor.group())
+			}];
+		case "UNIQUE":
+		case "FULLTEXT":
+		case "SPATIAL":
+			cursor.takes("INDEX", "KEY");
+			return [keyOf(cursor, symbol)];
+		case "INDEX":
+		case "KEY": return [keyOf(cursor, symbol)];
+		case "FOREIGN": {
+			cursor.takes("KEY");
+			if (!cursor.isAtGroup()) cursor.name();
+			const parts = partsOf$1(cursor.group());
+			return [pointing(cursor, (references) => symbol === void 0 ? {
+				does: "unnamed",
+				what: "foreign key",
+				references
+			} : {
+				does: "add",
+				what: "foreign key",
+				name: symbol,
+				parts,
+				references
+			})];
+		}
+		case "CHECK": return symbol === void 0 ? [{
+			does: "unnamed",
+			what: "check"
+		}] : [{
+			does: "add",
+			what: "check",
+			name: symbol,
+			parts: []
+		}];
+		case void 0: {
+			const name = cursor.name();
+			if (name === void 0) return [UNKNOWN];
+			return [{
+				does: "add",
+				what: "column",
+				name,
+				parts: []
+			}, ...besideColumn(name, cursor.rest())];
+		}
+	}
+}
+function named(name, clause) {
+	return name === void 0 ? [UNKNOWN] : [clause(name)].flat();
+}
+function addedBy(cursor) {
+	cursor.takes("COLUMN");
+	if (cursor.isAt("PARTITION")) return [UNKNOWN];
+	if (!cursor.isAtGroup()) return elementOf(cursor.rest());
+	return cutAt(cursor.group(), ",").flatMap(elementOf);
+}
+function droppedBy(cursor) {
+	const drop = (what) => (name) => ({
+		does: "drop",
+		what,
+		name
+	});
+	switch (cursor.takes("PARTITION", "PRIMARY", "INDEX", "KEY", "FOREIGN", "CHECK", "CONSTRAINT", "COLUMN")) {
+		case "PARTITION": return [UNKNOWN];
+		case "PRIMARY": return [drop("key")(PRIMARY)];
+		case "INDEX":
+		case "KEY": return named(cursor.name(), drop("key"));
+		case "FOREIGN":
+			cursor.takes("KEY");
+			return named(cursor.name(), drop("foreign key"));
+		case "CHECK": return named(cursor.name(), drop("check"));
+		case "CONSTRAINT": return named(cursor.name(), drop("constraint"));
+		case "COLUMN":
+		case void 0: return named(cursor.name(), drop("column"));
+	}
+}
+function modifiedBy(cursor) {
+	cursor.takes("COLUMN");
+	return named(cursor.name(), (name) => [{
+		does: "change",
+		what: "column",
+		name
+	}, ...besideColumn(name, cursor.rest())]);
+}
+function changedBy(cursor) {
+	cursor.takes("COLUMN");
+	return named(cursor.name(), (name) => named(cursor.name(), (to) => [isSameName(name, to) ? {
+		does: "change",
+		what: "column",
+		name
+	} : {
+		does: "rename",
+		what: "column",
+		name,
+		to
+	}, ...besideColumn(to, cursor.rest())]));
+}
+function alteredBy(cursor) {
+	const change = (what) => (name) => ({
+		does: "change",
+		what,
+		name
+	});
+	switch (cursor.takes("INDEX", "CHECK", "CONSTRAINT", "COLUMN")) {
+		case "INDEX": return named(cursor.name(), change("key"));
+		case "CHECK": return named(cursor.name(), change("check"));
+		case "CONSTRAINT": return named(cursor.name(), change("constraint"));
+		case "COLUMN":
+		case void 0: return named(cursor.name(), change("column"));
+	}
+}
+function renamedIn(cursor, what) {
+	return named(cursor.name(), (name) => {
+		cursor.takes("TO");
+		return named(cursor.name(), (to) => ({
+			does: "rename",
+			what,
+			name,
+			to
+		}));
+	});
+}
+/** Names of columns, indexes and constraints are the same in either case. */
+function isSameName(one, other) {
+	return one.toLowerCase() === other.toLowerCase();
+}
+/** Where a demand is made twice, MySQL goes by the last. */
+function demandsOf(options) {
+	const demanded = (word) => {
+		const at = options.findLastIndex((token) => keyword(token) === word);
+		if (at === -1) return null;
+		return keyword(options[isMark(options[at + 1], "=") ? at + 2 : at + 1]);
+	};
+	return {
+		algorithm: demanded("ALGORITHM"),
+		lock: demanded("LOCK")
+	};
+}
+function alterOf(table, clauses) {
+	const found = [];
+	let to = null;
+	const options = [];
+	for (const tokens of clauses) {
+		const cursor = new Cursor(tokens);
+		switch (cursor.takes("ADD", "DROP", "MODIFY", "CHANGE", "ALTER", "RENAME", "ALGORITHM", "LOCK")) {
+			case "ADD":
+				found.push(...addedBy(cursor));
+				break;
+			case "DROP":
+				found.push(...droppedBy(cursor));
+				break;
+			case "MODIFY":
+				found.push(...modifiedBy(cursor));
+				break;
+			case "CHANGE":
+				found.push(...changedBy(cursor));
+				break;
+			case "ALTER":
+				found.push(...alteredBy(cursor));
+				break;
+			case "RENAME": {
+				const what = cursor.takes("COLUMN", "INDEX", "KEY");
+				if (what !== void 0) {
+					found.push(...renamedIn(cursor, what === "COLUMN" ? "column" : "key"));
+					break;
+				}
+				cursor.takes("TO", "AS");
+				to = cursor.table() ?? null;
+				if (to === null) found.push(UNKNOWN);
+				break;
+			}
+			case "ALGORITHM":
+			case "LOCK":
+				options.push(...tokens);
+				break;
+			case void 0: found.push(UNKNOWN);
+		}
+	}
+	const demands = demandsOf(options);
+	return {
+		does: "alter",
+		by: "ALTER TABLE",
+		table,
+		to,
+		clauses: found,
+		demands
+	};
+}
+function takesExists(cursor) {
+	if (cursor.takes("IF") === void 0) return false;
+	cursor.takes("NOT");
+	return cursor.takes("EXISTS") !== void 0;
+}
+function createOf(cursor) {
+	if (cursor.takes("TABLE") === void 0) {
+		cursor.takes("UNIQUE", "FULLTEXT", "SPATIAL");
+		cursor.takes("INDEX");
+		const name = cursor.name();
+		if (cursor.takes("USING") !== void 0) cursor.name();
+		cursor.takes("ON");
+		const table = cursor.table();
+		if (name === void 0 || table === void 0) return { does: "unknown" };
+		return {
+			does: "alter",
+			by: "CREATE INDEX",
+			table,
+			to: null,
+			clauses: [{
+				does: "add",
+				what: "key",
+				name,
+				parts: partsOf$1(cursor.group())
+			}],
+			demands: demandsOf(cursor.rest())
+		};
+	}
+	const isConditional = takesExists(cursor);
+	const table = cursor.table();
+	if (table === void 0) return { does: "unknown" };
+	const body = cursor.isAtGroup() ? cursor.group() : cursor.rest();
+	const source = new Cursor(body);
+	const like = source.takes("LIKE") === void 0 ? null : source.table() ?? null;
+	return {
+		does: "create",
+		table,
+		like,
+		clauses: like === null ? cutAt(body, ",").flatMap(elementOf) : [],
+		isConditional
+	};
+}
+function dropOf(cursor) {
+	if (cursor.takes("INDEX") !== void 0) {
+		const name = cursor.name();
+		cursor.takes("ON");
+		const table = cursor.table();
+		if (name === void 0 || table === void 0) return { does: "unknown" };
+		return {
+			does: "alter",
+			by: "DROP INDEX",
+			table,
+			to: null,
+			clauses: [{
+				does: "drop",
+				what: "key",
+				name
+			}],
+			demands: demandsOf(cursor.rest())
+		};
+	}
+	cursor.takes("TABLE", "TABLES");
+	const isConditional = takesExists(cursor);
+	return {
+		does: "drop",
+		tables: cutAt(cursor.rest(), ",").flatMap((one) => listed(new Cursor(one).table())),
+		isConditional
+	};
+}
+function renameOf(cursor) {
+	cursor.takes("TABLE", "TABLES");
+	const pairs = [];
+	for (const pair of cutAt(cursor.rest(), ",")) {
+		const one = new Cursor(pair);
+		const from = one.table();
+		one.takes("TO");
+		const to = one.table();
+		if (from === void 0 || to === void 0) return { does: "unknown" };
+		pairs.push({
+			from,
+			to
+		});
+	}
+	return {
+		does: "rename",
+		pairs
+	};
+}
+/** What a statement of the kind "structure" says. */
+function structureOf(tokens) {
+	const cursor = new Cursor(tokens);
+	switch (cursor.takes("CREATE", "DROP", "RENAME", "ALTER")) {
+		case "CREATE": return createOf(cursor);
+		case "DROP": return dropOf(cursor);
+		case "RENAME": return renameOf(cursor);
+		case "ALTER":
+		case void 0: {
+			cursor.takes("TABLE");
+			const table = cursor.table();
+			if (table === void 0) return { does: "unknown" };
+			return alterOf(table, cutAt(cursor.rest(), ","));
+		}
+	}
+}
 // migrator/file.ts
 const DATA = /* @__PURE__ */ new Set([
 	"INSERT",
@@ -344,6 +805,8 @@ const SESSION_CALLS = /* @__PURE__ */ new Set([
 	"FOUND_ROWS",
 	"CONNECTION_ID"
 ]);
+const LAST_ID = /* @__PURE__ */ new Set(["LAST_INSERT_ID", "IDENTITY"]);
+const LAST_COUNT = /* @__PURE__ */ new Set(["ROW_COUNT", "FOUND_ROWS"]);
 const SESSION_SETTINGS = /* @__PURE__ */ new Set(["TIME_ZONE", "FOREIGN_KEY_CHECKS"]);
 const SESSION_LITERALS = /* @__PURE__ */ new Set([
 	"0",
@@ -379,6 +842,8 @@ const STORED_PROGRAMS = /* @__PURE__ */ new Set([
 	"PROCEDURE",
 	"TRIGGER"
 ]);
+/** What a statement makes, alters or drops without a word to the session. What its body says runs later. */
+const OUTSIDE_SESSION = /* @__PURE__ */ new Set([...STORED_PROGRAMS, "VIEW"]);
 function isAnyOf(token, ...words) {
 	return words.includes(keyword(token));
 }
@@ -390,12 +855,12 @@ function objectOf(tokens) {
 function createsStoredProgram(tokens) {
 	return isAnyOf(tokens[0], "CREATE") && STORED_PROGRAMS.has(objectOf(tokens));
 }
-function readsSession(tokens) {
+function usesSession(tokens) {
 	return tokens.some((token, index) => isMark(token, "@") || SESSION_CALLS.has(keyword(token)) && isMark(tokens[index + 1], "("));
 }
 function isData(tokens) {
 	const verb = isAnyOf(tokens[0], "WITH") ? outerKeywords(tokens).find((word) => DATA.has(word) || word === "SELECT") : keyword(tokens[0]);
-	return verb !== void 0 && DATA.has(verb) && !readsSession(tokens);
+	return verb !== void 0 && DATA.has(verb) && !usesSession(tokens);
 }
 /**
 * `CREATE TABLE … SELECT` and its spellings write rows as well, and
@@ -485,18 +950,37 @@ function statementsOf(sql) {
 		return statements;
 	});
 }
+/** Whether a statement asks for one of these, by a call with nothing in it or as `@@name`. */
+function asksFor(tokens, names) {
+	return tokens.some((token, index) => {
+		if (!names.has(keyword(token))) return false;
+		if (isMark(tokens[index + 1], "(") && isMark(tokens[index + 2], ")")) return true;
+		const start = isMark(tokens[index - 1], ".") ? index - 2 : index;
+		return isMark(tokens[start - 1], "@") && isMark(tokens[start - 2], "@");
+	});
+}
 function unitOf(kind, number, line, statements) {
 	const texts = statements.map(render);
 	const text = texts.join(";\n");
-	const object = objectOf(statements[0] ?? []);
-	return {
+	const inSession = (kind === "block" ? statements.slice(1, -1) : statements).filter((tokens) => !OUTSIDE_SESSION.has(objectOf(tokens)));
+	const reads = (names) => inSession.some((tokens) => asksFor(tokens, names));
+	const leaving = kind === "block" ? ["session", "other"] : ["other"];
+	const said = {
 		number,
 		line,
-		kind,
 		statements: texts,
 		text,
 		hash: hashOf(text),
-		leavesSession: kind === "other" && !STORED_PROGRAMS.has(object) && object !== "VIEW"
+		leavesSession: inSession.some((tokens) => leaving.includes(kindOf(tokens))),
+		reads: kind !== "block" && reads(LAST_COUNT) ? "last count" : reads(LAST_ID) ? "last id" : null
+	};
+	return kind === "structure" ? {
+		...said,
+		kind,
+		structure: structureOf(statements.flat())
+	} : {
+		...said,
+		kind
 	};
 }
 const isTables = (token) => isAnyOf(token, "TABLE", "TABLES");
@@ -535,553 +1019,53 @@ function migrationFile(name, sql) {
 		throw new Error(`${name} cannot be read: ${why}`, { cause: error });
 	}
 }
-// migrator/structure.ts
-/** The name MySQL gives every primary key. */
-const PRIMARY = "PRIMARY";
-const UNKNOWN = { does: "unknown" };
-/** The tokens of one statement or one clause, taken from the front. */
-var Cursor = class {
-	#tokens;
-	#at = 0;
-	constructor(tokens) {
-		this.#tokens = tokens;
-	}
-	/** The next word, taken, where it is one of these. */
-	takes(...words) {
-		const word = keyword(this.#tokens[this.#at]);
-		if (word === "" || !words.includes(word)) return void 0;
-		this.#at += 1;
-		return word;
-	}
-	isAt(...words) {
-		return words.includes(keyword(this.#tokens[this.#at]));
-	}
-	isAtGroup() {
-		return isMark(this.#tokens[this.#at], "(");
-	}
-	name() {
-		const name = nameIn(this.#tokens[this.#at]);
-		if (name !== void 0) this.#at += 1;
-		return name;
-	}
-	table() {
-		const first = this.name();
-		if (first === void 0 || !isMark(this.#tokens[this.#at], ".")) return first === void 0 ? void 0 : {
-			name: first,
-			isQualified: false
-		};
-		this.#at += 1;
-		const last = this.name();
-		return last === void 0 ? void 0 : {
-			name: last,
-			isQualified: true
-		};
-	}
-	/** What stands between the parenthesis here and the one that closes it. */
-	group() {
-		if (!this.isAtGroup()) return [];
-		const start = this.#at + 1;
-		let open = 0;
-		while (this.#at < this.#tokens.length) {
-			const token = this.#tokens[this.#at];
-			this.#at += 1;
-			if (isMark(token, "(")) open += 1;
-			if (isMark(token, ")")) open -= 1;
-			if (open === 0) return this.#tokens.slice(start, this.#at - 1);
-		}
-		return this.#tokens.slice(start);
-	}
-	skip() {
-		this.#at += 1;
-	}
-	rest() {
-		return this.#tokens.slice(this.#at);
-	}
-};
-/** The columns a key is made of. A part that is an expression names none. */
-function partsOf$1(group) {
-	return cutAt(group, ",").flatMap((part) => nameIn(part[0]) ?? []);
-}
-/** A key from its own name on. `symbol` is the name a `CONSTRAINT` in front gave it. */
-function keyOf(cursor, symbol) {
-	const own = cursor.isAtGroup() || cursor.isAt("USING") ? void 0 : cursor.name();
-	if (cursor.takes("USING") !== void 0) cursor.name();
-	const parts = partsOf$1(cursor.group());
-	const name = own ?? symbol;
-	return name === void 0 ? {
-		does: "unnamed",
-		what: "key"
-	} : {
-		does: "add",
-		what: "key",
-		name,
-		parts
-	};
-}
-/** What a column's own definition adds beside the column. */
-function besideColumn(column, definition, tables) {
-	const clauses = [];
-	const cursor = new Cursor(definition);
-	let symbol;
-	while (cursor.rest().length > 0) if (cursor.isAtGroup()) cursor.group();
-	else if (cursor.takes("CONSTRAINT") !== void 0) symbol = cursor.isAt("CHECK") ? void 0 : cursor.name();
-	else if (cursor.takes("CHECK") !== void 0) {
-		clauses.push(symbol === void 0 ? {
-			does: "unnamed",
-			what: "check"
-		} : {
-			does: "add",
-			what: "check",
-			name: symbol,
-			parts: []
-		});
-		symbol = void 0;
-	} else if (cursor.takes("UNIQUE", "SERIAL") !== void 0) {
-		cursor.takes("KEY");
-		clauses.push({
-			does: "unnamed",
-			what: "key"
-		});
-	} else if (cursor.takes("PRIMARY", "KEY") !== void 0) {
-		cursor.takes("KEY");
-		clauses.push({
-			does: "add",
-			what: "key",
-			name: PRIMARY,
-			parts: [column]
-		});
-	} else if (cursor.takes("REFERENCES") !== void 0) {
-		tables.push(...listed(cursor.table()));
-		clauses.push(UNKNOWN);
-	} else cursor.skip();
-	return clauses;
-}
-function listed(item) {
-	return item === void 0 ? [] : [item];
-}
-/**
-* One element between the parentheses of a `CREATE TABLE`, which is also what
-* follows an `ADD` and what `SHOW CREATE TABLE` prints a line of.
-*/
-function elementOf(tokens, tables) {
-	const cursor = new Cursor(tokens);
-	let symbol;
-	if (cursor.takes("CONSTRAINT") !== void 0) symbol = cursor.isAt("PRIMARY", "UNIQUE", "FOREIGN", "CHECK") ? void 0 : cursor.name();
-	switch (cursor.takes("PRIMARY", "UNIQUE", "FULLTEXT", "SPATIAL", "INDEX", "KEY", "FOREIGN", "CHECK", "LIKE")) {
-		case "PRIMARY":
-			cursor.takes("KEY");
-			if (cursor.takes("USING") !== void 0) cursor.name();
-			return [{
-				does: "add",
-				what: "key",
-				name: PRIMARY,
-				parts: partsOf$1(cursor.group())
-			}];
-		case "UNIQUE":
-		case "FULLTEXT":
-		case "SPATIAL":
-			cursor.takes("INDEX", "KEY");
-			return [keyOf(cursor, symbol)];
-		case "INDEX":
-		case "KEY": return [keyOf(cursor, symbol)];
-		case "FOREIGN": {
-			cursor.takes("KEY");
-			if (!cursor.isAtGroup()) cursor.name();
-			const parts = partsOf$1(cursor.group());
-			if (cursor.takes("REFERENCES") !== void 0) tables.push(...listed(cursor.table()));
-			return symbol === void 0 ? [{
-				does: "unnamed",
-				what: "foreign key"
-			}] : [{
-				does: "add",
-				what: "foreign key",
-				name: symbol,
-				parts
-			}];
-		}
-		case "CHECK": return symbol === void 0 ? [{
-			does: "unnamed",
-			what: "check"
-		}] : [{
-			does: "add",
-			what: "check",
-			name: symbol,
-			parts: []
-		}];
-		case "LIKE":
-			tables.push(...listed(cursor.table()));
-			return [];
-		case void 0:
-		default: {
-			const name = cursor.name();
-			if (name === void 0) return [UNKNOWN];
-			return [{
-				does: "add",
-				what: "column",
-				name,
-				parts: []
-			}, ...besideColumn(name, cursor.rest(), tables)];
-		}
-	}
-}
-function named(name, clause) {
-	return name === void 0 ? [UNKNOWN] : [clause(name)].flat();
-}
-function addedBy(cursor, tables) {
-	cursor.takes("COLUMN");
-	if (cursor.isAt("PARTITION")) return [UNKNOWN];
-	if (!cursor.isAtGroup()) return elementOf(cursor.rest(), tables);
-	return cutAt(cursor.group(), ",").flatMap((element) => elementOf(element, tables));
-}
-function droppedBy(cursor) {
-	const drop = (what) => (name) => ({
-		does: "drop",
-		what,
-		name
-	});
-	switch (cursor.takes("PARTITION", "PRIMARY", "INDEX", "KEY", "FOREIGN", "CHECK", "CONSTRAINT", "COLUMN")) {
-		case "PARTITION": return [UNKNOWN];
-		case "PRIMARY": return [drop("key")(PRIMARY)];
-		case "INDEX":
-		case "KEY": return named(cursor.name(), drop("key"));
-		case "FOREIGN":
-			cursor.takes("KEY");
-			return named(cursor.name(), drop("foreign key"));
-		case "CHECK": return named(cursor.name(), drop("check"));
-		case "CONSTRAINT": return named(cursor.name(), drop("constraint"));
-		case void 0:
-		default: return named(cursor.name(), drop("column"));
-	}
-}
-function modifiedBy(cursor, tables) {
-	cursor.takes("COLUMN");
-	return named(cursor.name(), (name) => [{
-		does: "change",
-		what: "column",
-		name
-	}, ...besideColumn(name, cursor.rest(), tables)]);
-}
-function changedBy(cursor, tables) {
-	cursor.takes("COLUMN");
-	return named(cursor.name(), (name) => named(cursor.name(), (to) => [isSameName(name, to) ? {
-		does: "change",
-		what: "column",
-		name
-	} : {
-		does: "rename",
-		what: "column",
-		name,
-		to
-	}, ...besideColumn(to, cursor.rest(), tables)]));
-}
-function alteredBy(cursor) {
-	const change = (what) => (name) => ({
-		does: "change",
-		what,
-		name
-	});
-	switch (cursor.takes("INDEX", "CHECK", "CONSTRAINT", "COLUMN")) {
-		case "INDEX": return named(cursor.name(), change("key"));
-		case "CHECK": return named(cursor.name(), change("check"));
-		case "CONSTRAINT": return named(cursor.name(), change("constraint"));
-		case void 0:
-		default: return named(cursor.name(), change("column"));
-	}
-}
-function renamedIn(cursor, what) {
-	return named(cursor.name(), (name) => {
-		cursor.takes("TO");
-		return named(cursor.name(), (to) => ({
-			does: "rename",
-			what,
-			name,
-			to
-		}));
-	});
-}
-/** Names of columns, indexes and constraints are the same in either case. */
-function isSameName(one, other) {
-	return one.toLowerCase() === other.toLowerCase();
-}
-function alterOf(table, clauses, tables) {
-	const found = [];
-	let to = null;
-	for (const tokens of clauses) {
-		const cursor = new Cursor(tokens);
-		switch (cursor.takes("ADD", "DROP", "MODIFY", "CHANGE", "ALTER", "RENAME", "ALGORITHM", "LOCK")) {
-			case "ADD":
-				found.push(...addedBy(cursor, tables));
-				break;
-			case "DROP":
-				found.push(...droppedBy(cursor));
-				break;
-			case "MODIFY":
-				found.push(...modifiedBy(cursor, tables));
-				break;
-			case "CHANGE":
-				found.push(...changedBy(cursor, tables));
-				break;
-			case "ALTER":
-				found.push(...alteredBy(cursor));
-				break;
-			case "RENAME": {
-				const what = cursor.takes("COLUMN", "INDEX", "KEY");
-				if (what !== void 0) {
-					found.push(...renamedIn(cursor, what === "COLUMN" ? "column" : "key"));
-					break;
-				}
-				cursor.takes("TO", "AS");
-				const target = cursor.table();
-				tables.push(...listed(target));
-				if (target === void 0) found.push(UNKNOWN);
-				else to = target.name;
-				break;
-			}
-			case "ALGORITHM":
-			case "LOCK": break;
-			case void 0:
-			default: found.push(UNKNOWN);
-		}
-	}
-	return {
-		does: "alter",
-		table,
-		to,
-		clauses: found
-	};
-}
-function passExists(cursor) {
-	if (cursor.takes("IF") === void 0) return;
-	cursor.takes("NOT");
-	cursor.takes("EXISTS");
-}
-function createOf(cursor, tables) {
-	if (cursor.takes("TABLE") === void 0) {
-		cursor.takes("UNIQUE", "FULLTEXT", "SPATIAL");
-		cursor.takes("INDEX");
-		const name = cursor.name();
-		if (cursor.takes("USING") !== void 0) cursor.name();
-		cursor.takes("ON");
-		const table = cursor.table();
-		if (name === void 0 || table === void 0) return { does: "unknown" };
-		tables.push(table);
-		const parts = partsOf$1(cursor.group());
-		return {
-			does: "alter",
-			table: table.name,
-			to: null,
-			clauses: [{
-				does: "add",
-				what: "key",
-				name,
-				parts
-			}]
-		};
-	}
-	passExists(cursor);
-	const table = cursor.table();
-	if (table === void 0) return { does: "unknown" };
-	tables.push(table);
-	const clauses = (cursor.isAtGroup() ? cutAt(cursor.group(), ",") : [cursor.rest()]).flatMap((element) => elementOf(element, tables));
-	return {
-		does: "create",
-		table: table.name,
-		clauses
-	};
-}
-function dropOf(cursor, tables) {
-	if (cursor.takes("INDEX") !== void 0) {
-		const name = cursor.name();
-		cursor.takes("ON");
-		const table = cursor.table();
-		if (name === void 0 || table === void 0) return { does: "unknown" };
-		tables.push(table);
-		return {
-			does: "alter",
-			table: table.name,
-			to: null,
-			clauses: [{
-				does: "drop",
-				what: "key",
-				name
-			}]
-		};
-	}
-	cursor.takes("TABLE", "TABLES");
-	passExists(cursor);
-	const dropped = cutAt(cursor.rest(), ",").flatMap((one) => listed(new Cursor(one).table()));
-	tables.push(...dropped);
-	return {
-		does: "drop",
-		tables: dropped.map(({ name }) => name)
-	};
-}
-function renameOf(cursor, tables) {
-	cursor.takes("TABLE", "TABLES");
-	const pairs = [];
-	for (const pair of cutAt(cursor.rest(), ",")) {
-		const one = new Cursor(pair);
-		const from = one.table();
-		one.takes("TO");
-		const to = one.table();
-		if (from === void 0 || to === void 0) return { does: "unknown" };
-		tables.push(from, to);
-		pairs.push({
-			from: from.name,
-			to: to.name
-		});
-	}
-	return {
-		does: "rename",
-		pairs
-	};
-}
-/** What a statement of the kind "structure" says, read from its text. */
-function structureOf(text) {
-	const cursor = new Cursor(tokensOf(text));
-	const tables = [];
-	return {
-		act: (() => {
-			switch (cursor.takes("CREATE", "DROP", "RENAME", "ALTER")) {
-				case "CREATE": return createOf(cursor, tables);
-				case "DROP": return dropOf(cursor, tables);
-				case "RENAME": return renameOf(cursor, tables);
-				case void 0:
-				default: {
-					cursor.takes("TABLE");
-					const table = cursor.table();
-					if (table === void 0) return { does: "unknown" };
-					tables.push(table);
-					return alterOf(table.name, cutAt(cursor.rest(), ","), tables);
-				}
-			}
-		})(),
-		tables
-	};
-}
-/** Whether `text` has these words one after another, outside parentheses. */
-function says(text, ...words) {
-	const outer = outerKeywords(tokensOf(text));
-	return outer.some((_, start) => words.every((word, index) => outer[start + index] === word));
-}
 // migrator/rules.ts
 /** What `check` refuses in a statement by its text alone. Each answer says what is wrong and what to write. */
-const QUERIES = /* @__PURE__ */ new Set([
-	"DELETE",
-	"INSERT",
-	"REPLACE",
-	"SELECT",
-	"UPDATE"
-]);
-const BEFORE_TABLE = /* @__PURE__ */ new Set([
-	"DELETE",
-	"FROM",
-	"IGNORE",
-	"INSERT",
-	"INTO",
-	"JOIN",
-	"REPLACE",
-	"UPDATE"
-]);
 const NAMED = {
 	column: "ADD COLUMN `name` …",
 	key: "ADD INDEX `name` (…) or ADD CONSTRAINT `name` UNIQUE (…)",
 	"foreign key": "ADD CONSTRAINT `name` FOREIGN KEY (…) REFERENCES …",
 	check: "ADD CONSTRAINT `name` CHECK (…)"
 };
-/** Whether the names that start at `at`, one after another with commas between, hold a `database.table`. */
-function hasQualified(tokens) {
-	return cutAt(tokens, ",").some((one) => nameIn(one[0]) !== void 0 && isMark(one[1], ".") && nameIn(one[2]) !== void 0);
-}
-/**
-* The words that end a list of tables. What follows one of them may hold a
-* `table.column`, which looks the same as a `database.table`.
-*/
-const AFTER_TABLES = /* @__PURE__ */ new Set([
-	"CROSS",
-	"FOR",
-	"GROUP",
-	"HAVING",
-	"INNER",
-	"JOIN",
-	"LEFT",
-	"LIMIT",
-	"NATURAL",
-	"ON",
-	"ORDER",
-	"RIGHT",
-	"SELECT",
-	"SET",
-	"STRAIGHT_JOIN",
-	"UNION",
-	"USING",
-	"VALUES",
-	"WHERE",
-	"WINDOW"
-]);
-/** Whether a statement that changes rows names a table of another database, where a table stands. */
-function namesDatabase(tokens) {
-	const placed = withDepth(tokens);
-	return placed.some(({ token, depth }, index) => {
-		if (!BEFORE_TABLE.has(keyword(token))) return false;
-		if (keyword(token) === "UPDATE" && keyword(placed[index - 1]?.token) === "KEY") return false;
-		const opened = placed.findLastIndex((each, at) => at < index && each.depth === depth && isMark(each.token, "("));
-		if (!placed.some((each, at) => at >= Math.max(opened, 0) && at <= index && each.depth === depth && QUERIES.has(keyword(each.token)))) return false;
-		const rest = placed.slice(index + 1);
-		const end = rest.findIndex((each) => each.depth < depth || each.depth === depth && AFTER_TABLES.has(keyword(each.token)));
-		return hasQualified((end === -1 ? rest : rest.slice(0, end)).map((each) => each.token));
-	});
-}
 const NO_DATABASE = "It names a database in front of a table, and the runner knows only the database of its connection. Leave the database out.";
 function refusedClause(clause) {
 	if (clause.does !== "unnamed") return [];
 	return [`It adds ${clause.what === "foreign key" ? "a foreign key" : clause.what === "check" ? "a CHECK" : "an index or unique key"} without a name, so MySQL makes one up that no later file can count on. Name it: ${NAMED[clause.what]}.`];
 }
-/** The engine a statement names, where it is not InnoDB. */
-function otherEngine(tokens) {
-	const at = tokens.findIndex((token) => keyword(token) === "ENGINE");
-	if (at === -1) return void 0;
-	const engine = nameIn(isMark(tokens[at + 1], "=") ? tokens[at + 2] : tokens[at + 1]);
-	return engine === void 0 || engine.toUpperCase() === "INNODB" ? void 0 : engine;
-}
-function refusedStructure(text) {
-	const { act, tables } = structureOf(text);
-	const engine = otherEngine(tokensOf(text));
-	const clauses = act.does === "alter" || act.does === "create" ? act.clauses : [];
+function refusedStructure(structure) {
+	const clauses = "clauses" in structure ? structure.clauses : [];
 	return [
-		...says(text, "IF", "EXISTS") || says(text, "IF", "NOT", "EXISTS") ? ["IF EXISTS and IF NOT EXISTS hide that a database differs from what this file expects. Leave them out, so that MySQL refuses the statement there."] : [],
-		...engine === void 0 ? [] : [`The engine ${engine} does not undo a statement that is cut off. Leave the engine out or write ENGINE=InnoDB.`],
-		...tables.some(({ isQualified }) => isQualified) ? [NO_DATABASE] : [],
+		..."isConditional" in structure && structure.isConditional ? ["IF EXISTS and IF NOT EXISTS hide that a database differs from what this file expects. Leave them out, so that MySQL refuses the statement there."] : [],
+		...tablesOf(structure).some(({ isQualified }) => isQualified) ? [NO_DATABASE] : [],
 		...clauses.flatMap(refusedClause)
 	];
 }
 function refusedSession(text) {
 	return (sessionValues(tokensOf(text)) ?? []).some((value) => /^['"]?(?:DEFAULT|SYSTEM)['"]?$/iu.test(value.text)) ? ["It takes the value from the server, which may be another one on another server. Write the value itself, such as '+00:00' or 1."] : [];
 }
-function refusedByText({ kind, text }) {
-	switch (kind) {
-		case "structure": return refusedStructure(text);
-		case "session": return refusedSession(text);
-		case "data": return namesDatabase(tokensOf(text)) ? [NO_DATABASE] : [];
+function refusedByText(unit) {
+	switch (unit.kind) {
+		case "structure": return refusedStructure(unit.structure);
+		case "session": return refusedSession(unit.text);
+		case "data": return [];
 		case "block": return ["A run that is cut off between LOCK TABLES and UNLOCK TABLES cannot go on by itself. Leave the lock out. Where rows that arrive during a copy matter, use two deploys: one whose program writes to both places, and one that copies and switches."];
 		case "other": return ["The runner cannot tell afterwards whether this statement happened, or it leaves something in the session that is gone when the run is cut off. Write it as INSERT, UPDATE, DELETE, CREATE TABLE, ALTER TABLE, DROP TABLE, RENAME TABLE, CREATE INDEX or DROP INDEX, without variables of the session. Only time_zone and foreign_key_checks may be SET, each to a value."];
 	}
-}
-/** The first unit with this number or a higher one that the record keeps a row of. */
-function recordedFrom({ units }, number) {
-	return units.find((unit) => unit.number >= number && unit.kind !== "session");
 }
 function owes({ units }, rows) {
 	if (rows.some(({ number }) => number === 0)) return { is: "done" };
 	const byNumber = new Map(rows.map((row) => [row.number, row]));
 	const recorded = units.filter(({ kind }) => kind !== "session");
-	const changed = rows.find(({ number, hash, isFinished }) => {
-		const unit = recorded.find((each) => each.number === number);
-		return unit === void 0 || isFinished && unit.hash !== hash;
-	});
+	const unitOf = new Map(recorded.map((unit) => [unit.number, unit]));
+	const changed = rows.find(({ number, hash, isFinished }) => isFinished && unitOf.get(number)?.hash !== hash);
 	if (changed !== void 0) return {
 		is: "changed",
 		number: changed.number
+	};
+	const missing = rows.find(({ number }) => !unitOf.has(number));
+	if (missing !== void 0) return {
+		is: "missing",
+		number: missing.number
 	};
 	const unit = recorded.find(({ number }) => byNumber.get(number)?.isFinished !== true);
 	if (unit === void 0) return { is: "closing" };
@@ -1092,11 +1076,22 @@ function owes({ units }, rows) {
 	};
 }
 /**
-* Whether going on at `unit` in a new session would run it without what an
-* earlier statement of its file left in the old one.
+* What running `unit` in a session that began at statement `from` would do
+* without. The session lines before that one have run again. The runner's own
+* statements stand between any two units, so a count is never there.
 */
-function hasLostSession({ units }, unit) {
-	return units.some(({ number, leavesSession }) => leavesSession && number < unit.number);
+function lostFor({ units }, { reads }, from) {
+	if (reads === "last count") return reads;
+	const elsewhere = units.filter(({ kind, number }) => kind !== "session" && number < from);
+	if (elsewhere.some(({ leavesSession }) => leavesSession)) return "setting";
+	return reads === "last id" && elsewhere.length > 0 ? reads : null;
+}
+/** Refuses names of an earlier way of working that are not the names of the files: every file would run again. */
+function requireSameNames(files, finished) {
+	const names = new Set(files.map(({ name }) => name));
+	const [first] = finished;
+	if (first === void 0 || finished.some((name) => names.has(name))) return;
+	throw new Error(`earlier says that ${first} has finished, and none of its names is the name of a file: the first of those is ${files[0]?.name ?? "missing, since there are no files"}. The runner tells files apart by their names, so it would run every one of them again. Let earlier answer the names as the files have them, equal to the letter and with their ending`);
 }
 // migrator/pace.ts
 const SECOND = 1e3;
@@ -1166,7 +1161,6 @@ const CREATE = `CREATE TABLE IF NOT EXISTS \`${RECORD}\` (
   \`finished\` timestamp(3) NULL DEFAULT NULL,
   PRIMARY KEY (\`file\`, \`number\`)
 ) ENGINE=InnoDB`;
-const NO_SUCH_TABLE$1 = 1146;
 const NOW = "CURRENT_TIMESTAMP(3)";
 function textsIn(parsed, key) {
 	const held = isForeign(parsed) ? parsed[key] : void 0;
@@ -1183,7 +1177,7 @@ async function rowsOf(db) {
 		answered = await db.rows(`SELECT \`file\`, \`number\`, \`hash\`, \`attempts\`, \`finished\` IS NOT NULL AS isFinished
        FROM \`${RECORD}\` ORDER BY \`file\`, \`number\``);
 	} catch (error) {
-		if (faultOf(error).errno !== NO_SUCH_TABLE$1) throw error;
+		if (faultOf(error).errno !== 1146) throw error;
 	}
 	const byFile = /* @__PURE__ */ new Map();
 	for (const row of answered) {
@@ -1200,6 +1194,7 @@ async function rowsOf(db) {
 	}
 	return {
 		hasTakenOver: byFile.has(TAKEN_OVER),
+		files: [...byFile.keys()].filter((file) => file !== TAKEN_OVER),
 		of: (file) => byFile.get(file) ?? []
 	};
 }
@@ -1276,7 +1271,7 @@ function quoted(text) {
 /** The lines a person runs to tell the record what they found, written as they can be pasted. */
 const byHand = {
 	happened: (file, { number, hash }) => `UPDATE \`${RECORD}\` SET \`finished\` = ${NOW}, \`hash\` = '${hash}' WHERE \`file\` = ${quoted(file)} AND \`number\` = ${number};`,
-	didNotHappen: (file, { number }) => `DELETE FROM \`${RECORD}\` WHERE \`file\` = ${quoted(file)} AND \`number\` = ${number};`,
+	didNotHappen: (file, number) => `DELETE FROM \`${RECORD}\` WHERE \`file\` = ${quoted(file)} AND \`number\` = ${number};`,
 	done: (file) => `INSERT INTO \`${RECORD}\` (\`file\`, \`number\`, \`hash\`, \`attempts\`, \`started\`, \`finished\`) VALUES (${quoted(file)}, 0, '', 1, ${NOW}, ${NOW});`
 };
 // migrator/person.ts
@@ -1293,7 +1288,7 @@ function listOf(names) {
 	return names.join(", ");
 }
 function twoLines(file, unit) {
-	return `If it happened, run:\n${byHand.happened(file.name, unit)}\nIf it did not, run:\n${byHand.didNotHappen(file.name, unit)}\nThen start the runner again.`;
+	return `If it happened, run:\n${byHand.happened(file.name, unit)}\nIf it did not, run:\n${byHand.didNotHappen(file.name, unit.number)}\nThen start the runner again.`;
 }
 function asking(file, statement, text) {
 	return {
@@ -1315,10 +1310,32 @@ function diedTooOften(file, unit, attempts) {
 /** `refusal` is what MySQL said where it refused a statement in the middle of the block. */
 function halfBlock(file, unit, refusal) {
 	const how = refusal === null ? `A runner died during the locked block that starts with ${statementOf(file, unit)}\nAny number of its statements may have run. ` : `MySQL refused a statement in the middle of the locked block that starts with ${statementOf(file, unit)}\nThe statement was: ${refusal.statement}\nMySQL said: ${refusal.message}\nThe statements before it have run. `;
-	return asking(file, unit.number, `${how}Either undo what ran by hand and then run:\n${byHand.didNotHappen(file.name, unit)}\nOr finish the block by hand and then run:\n${byHand.happened(file.name, unit)}\nThen start the runner again.`);
+	return asking(file, unit.number, `${how}Either undo what ran by hand and then run:\n${byHand.didNotHappen(file.name, unit.number)}\nOr finish the block by hand and then run:\n${byHand.happened(file.name, unit)}\nThen start the runner again.`);
 }
-function sessionGone(file, unit) {
-	return asking(file, unit.number, `An earlier run ended before ${statementOf(file, unit)}\nA statement before it in this file may have set something in that run's own session, such as a variable, and that is gone with the session. Everything before statement ${unit.number} has happened. Run the rest of the file by hand from statement ${unit.number} on, together with what sets the session before it, and then run:\n${byHand.done(file.name)}\nThen start the runner again.`);
+/** Why a unit cannot run in a session that has not what it needs, and what a person puts in its place. */
+const LOST = {
+	setting: {
+		why: "A statement before it in this file may have set something in the session, such as a variable, and that is gone with the session.",
+		instead: "together with what sets the session before it"
+	},
+	"last id": {
+		why: "It reads LAST_INSERT_ID(), which MySQL answers only in the session that inserted the row, and that session may be gone.",
+		instead: "with that row's id in the place of LAST_INSERT_ID()"
+	},
+	"last count": {
+		why: "It reads ROW_COUNT() or FOUND_ROWS(), which tell about the statement right before it, and the runner's own statements always stand between the two.",
+		instead: "with the number itself in the place of that call. It is how many rows the statement before it changed or found"
+	}
+};
+function restByHand(file, unit, lost) {
+	return `Run the rest of the file by hand from statement ${unit.number} on, ${LOST[lost].instead}. Then run:\n${byHand.done(file.name)}\nThen start the runner again.`;
+}
+function sessionGone(file, unit, lost) {
+	return asking(file, unit.number, `The runner cannot run ${statementOf(file, unit)}\n${LOST[lost].why} Everything before statement ${unit.number} has happened. ${restByHand(file, unit, lost)}`);
+}
+/** A runner died in a statement that is not in the file any more. */
+function statementGone(file, statement) {
+	return asking(file, statement, `A runner died during statement ${statement} of ${file.name}, and the file no longer has that statement in that place. Nobody knows whether it happened. Put the statement back in the file as it was and start the runner again, which then finds out by itself. If you know that it did not happen, you can leave it out of the file and run:\n${byHand.didNotHappen(file.name, statement)}\nThen start the runner again.`);
 }
 function textChanged(file, statement) {
 	return asking(file, statement, `Statement ${statement} of ${file.name} has run on this database with another text than the file has now. Put the statements that have run back in the file as they were. What has to change after they ran goes into a new file. Nothing has to be run on the database.`);
@@ -1337,15 +1354,24 @@ function whoHolds(holders) {
 	if (holders.length === 0) return "None of them has it open at this moment.";
 	return `These sessions have it open: ${holders.map(({ table, connection, user, host }) => `${connection} (${user}@${host}, ${table})`).join(", ")}.`;
 }
+/** What a statement that MySQL refused has done. */
+function unitLeft({ kind }) {
+	return `${kind === "other" ? "It may have done a part of its work before that, as a procedure does that changes rows and then fails. Look for that and undo it before the statement runs again." : "The statement changed nothing."} What ran before it is on record.`;
+}
+/** What the next run does after this one ended at `unit`. */
+function nextRun(file, unit) {
+	const lost = lostFor(file, unit, unit.number);
+	return lost === null ? "Start the runner again, and it goes on at this statement." : `The runner cannot go on at this statement. ${LOST[lost].why} ${restByHand(file, unit, lost)}`;
+}
 function gaveUp(file, unit, tables, holders) {
-	return `Other sessions kept ${tables.length === 0 ? "a table" : listOf(tables)} busy, so MySQL refused ${statementOf(file, unit)}\n${whoHolds(holders)} The statement has not happened, and what ran before it is on record. End those sessions or wait until they are done, and start the runner again. It goes on at this statement.`;
+	return `Other sessions kept ${tables.length === 0 ? "a table" : listOf(tables)} busy, so MySQL refused ${statementOf(file, unit)}\n${whoHolds(holders)} ${unitLeft(unit)} End those sessions or wait until they are done. ${nextRun(file, unit)}`;
 }
 /** The statement has happened, and its row could not be marked finished. */
 function unrecorded(file, unit, holders) {
 	return `Other sessions kept ${RECORD} busy, so it could not be recorded that this has happened: ${statementOf(file, unit)}\n${whoHolds(holders)} End those sessions or wait until they are done, and run:\n${byHand.happened(file.name, unit)}\nThen start the runner again.`;
 }
 function refusedBy(file, unit, message) {
-	return `MySQL refused ${statementOf(file, unit)}\nMySQL said: ${message}\nThe statement changed nothing, and what ran before it is on record. Change the statement in this file, or the data it stumbles over, and start the runner again. It goes on at this statement.`;
+	return `MySQL refused ${statementOf(file, unit)}\nMySQL said: ${message}\n${unitLeft(unit)} Change the statement in this file, or the data it stumbles over. ${nextRun(file, unit)}`;
 }
 // migrator/definition.ts
 function partsOf(createTable) {
@@ -1368,18 +1394,19 @@ function tableOf(createTable) {
 	const at = options.findIndex((token) => keyword(token) === "AUTO_INCREMENT");
 	const [counter, , value] = at === -1 ? [] : options.slice(at);
 	const text = counter === void 0 || value === void 0 ? createTable : createTable.slice(0, counter.start) + createTable.slice(value.end).trimStart();
-	const references = [];
-	for (const element of elements) elementOf(element, references);
+	const engine = nameIn(options[options.findIndex((token) => keyword(token) === "ENGINE") + 2]);
+	const references = pointedAt(elements.flatMap(elementOf)).map(({ name }) => name);
 	return {
 		text,
 		hash: hashOf(text),
-		references: references.map(({ name }) => name)
+		engine: engine ?? "",
+		references
 	};
 }
 function linesOf(text) {
 	const { elements, options } = partsOf(text);
 	return [...elements.map((tokens) => {
-		const [first] = elementOf(tokens, []);
+		const [first] = elementOf(tokens);
 		const { what, name } = first?.does === "add" ? first : {
 			what: "options",
 			name: ""
@@ -1400,8 +1427,8 @@ function linesOf(text) {
 }
 // migrator/settle.ts
 /** The tables a statement names in a table's place, and those tied to one of them by a foreign key. */
-function touchedBy({ tables }, reading) {
-	const named = new Set(tables.map(({ name }) => name));
+function touchedBy(structure, reading) {
+	const named = new Set(tablesOf(structure).map(({ name }) => name));
 	const touched = new Set(named);
 	for (const [name, { references }] of reading) if (named.has(name)) for (const parent of references) touched.add(parent);
 	else if (references.some((parent) => named.has(parent))) touched.add(name);
@@ -1434,51 +1461,62 @@ function originsAfter(act, names) {
 		to: act.to
 	}] : pairs;
 	for (const { from, to } of moves) {
-		const origin = origins.get(from);
-		origins.delete(from);
-		if (origin === void 0 || origins.has(to)) return void 0;
-		origins.set(to, origin);
+		const origin = origins.get(from.name);
+		origins.delete(from.name);
+		if (origin === void 0 || origins.has(to.name)) return void 0;
+		origins.set(to.name, origin);
 	}
 	if (act.does === "create") {
-		if (origins.has(act.table)) return void 0;
-		origins.set(act.table, null);
+		if (origins.has(act.table.name)) return void 0;
+		origins.set(act.table.name, null);
 	}
-	if (act.does === "drop") for (const table of act.tables) origins.delete(table);
+	if (act.does === "drop") for (const { name } of act.tables) origins.delete(name);
 	return origins;
 }
 function find(lines, what, name) {
-	return lines.find((line) => isSameName(line.name, name) && (what === "constraint" ? line.what === "foreign key" || line.what === "check" || line.what === "key" : line.what === what));
+	return lines.find((line) => line.what === what && isSameName(line.name, name));
 }
-/** One clause drops a thing and another adds one of the same name, which together change it. */
-function isReplaced(clause, clauses) {
-	if (clause.does !== "add" && clause.does !== "drop") return false;
-	const opposite = clause.does === "add" ? "drop" : "add";
-	return clauses.some((other) => other.does === opposite && other.what === clause.what && isSameName(other.name, clause.name));
+/**
+* What a clause is about. `CONSTRAINT` is what had that name before. An index
+* may have a foreign key's name and stays when that is dropped, so it is the
+* last thing the name is taken for.
+*/
+function subjectOf({ what, name }, was) {
+	if (what !== "constraint") return what;
+	return [
+		"foreign key",
+		"check",
+		"key"
+	].find((kind) => find(was, kind, name) !== void 0);
 }
 function isShown(clause, clauses, was, is) {
-	if (clause.does === "unnamed" || clause.does === "unknown") return false;
-	const before = find(was, clause.what, clause.name);
-	const after = find(is, clause.what, clause.name);
-	if (clause.does === "change" || isReplaced(clause, clauses)) return before !== void 0 && after !== void 0 && before.text !== after.text;
+	if (!("name" in clause)) return false;
+	const what = subjectOf(clause, was);
+	if (what === void 0) return false;
+	const before = find(was, what, clause.name);
+	const after = find(is, what, clause.name);
+	const isReplaced = clauses.some((other) => (clause.does === "add" && other.does === "drop" || clause.does === "drop" && other.does === "add") && subjectOf(other, was) === what && isSameName(other.name, clause.name));
+	if (clause.does === "change" || isReplaced) return before !== void 0 && after !== void 0 && before.text !== after.text;
 	if (clause.does === "add") return before === void 0 && after !== void 0;
 	if (before === void 0 || after !== void 0) return false;
-	return clause.does === "drop" || find(was, clause.what, clause.to) === void 0 && find(is, clause.what, clause.to) !== void 0;
+	return clause.does === "drop" || find(was, what, clause.to) === void 0 && find(is, what, clause.to) !== void 0;
 }
 function saidBy(act) {
 	const tables = /* @__PURE__ */ new Set();
 	const columns = /* @__PURE__ */ new Set();
 	const all = /* @__PURE__ */ new Set();
-	if (act.does === "rename") for (const { from, to } of act.pairs) tables.add(from.toLowerCase()).add(to.toLowerCase());
-	if (act.does === "alter") {
-		if (act.to !== null) tables.add(act.table.toLowerCase()).add(act.to.toLowerCase());
-		for (const clause of act.clauses) {
-			if (clause.does === "unnamed" || clause.does === "unknown") continue;
-			const names = clause.does === "rename" ? [clause.name, clause.to] : [clause.name];
-			const parts = clause.does === "add" ? clause.parts : [];
-			const isPrimary = clause.what === "key" && isSameName(clause.name, "PRIMARY");
-			for (const name of clause.what === "column" ? names : isPrimary ? parts : []) columns.add(name.toLowerCase());
-			for (const name of [...names, ...parts]) all.add(name.toLowerCase());
-		}
+	const pairs = act.does === "rename" ? act.pairs : [];
+	for (const { from, to } of act.does === "alter" ? [{
+		from: act.table,
+		to: act.to
+	}] : pairs) if (to !== null) tables.add(from.name.toLowerCase()).add(to.name.toLowerCase());
+	if (act.does === "alter") for (const clause of act.clauses) {
+		if (!("name" in clause)) continue;
+		const names = clause.does === "rename" ? [clause.name, clause.to] : [clause.name];
+		const parts = clause.does === "add" ? clause.parts : [];
+		const isPrimary = clause.what === "key" && isSameName(clause.name, "PRIMARY");
+		for (const name of clause.what === "column" ? names : isPrimary ? parts : []) columns.add(name.toLowerCase());
+		for (const name of [...names, ...parts]) all.add(name.toLowerCase());
 	}
 	return {
 		tables,
@@ -1499,12 +1537,12 @@ const placeOf = ({ what, name }) => `${what} ${name.toLowerCase()}`;
 function withoutTable({ what, name, text }, table) {
 	return what === "foreign key" && name.startsWith(`${table}_ibfk_`) || what === "check" && name.startsWith(`${table}_chk_`) ? text.replace(`\`${name}\``, name.slice(table.length)) : text;
 }
-function tookPlace({ act, tables }, before, now, differ) {
-	const named = new Set(tables.map(({ name }) => name));
+function tookPlace(act, before, now, differ) {
+	const named = new Set(tablesOf(act).map(({ name }) => name));
 	if (differ.some((name) => !named.has(name) && !before.texts.has(name))) return false;
 	const origins = originsAfter(act, [...before.texts.keys(), ...before.hashes.keys()]);
 	if (origins === void 0 || origins.size !== now.size) return false;
-	const altered = act.does === "alter" ? act.to ?? act.table : void 0;
+	const altered = act.does === "alter" ? (act.to ?? act.table).name : void 0;
 	const said = saidBy(act);
 	for (const [name, origin] of origins) {
 		const table = now.get(name);
@@ -1530,13 +1568,24 @@ function settle({ unit, hash, isUnchecked, before, now }) {
 	if (unit.kind !== "structure" || before === null) return "cannot tell";
 	const differ = differing(before, now);
 	if (differ.length === 0) return isUnchecked ? "cannot tell" : "did not happen";
-	return tookPlace(structureOf(unit.text), before, now, differ) ? "happened" : "cannot tell";
+	return tookPlace(unit.structure, before, now, differ) ? "happened" : "cannot tell";
 }
 // migrator/tables.ts
-const NO_SUCH_TABLE = 1146;
 async function tableNames(db) {
 	return (await db.rows(`SELECT table_name AS name FROM information_schema.tables
      WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND table_name <> ?`, [RECORD])).map((row) => textIn(row, "name"));
+}
+/** Everything the database holds, the runner's own table and what an older file may have made included. */
+async function holdings(db) {
+	return (await db.rows(`SELECT IF(table_type = 'VIEW', 'view', 'table') AS what, table_name AS name
+       FROM information_schema.tables WHERE table_schema = DATABASE()
+     UNION ALL SELECT LOWER(routine_type), routine_name
+       FROM information_schema.routines WHERE routine_schema = DATABASE()
+     UNION ALL SELECT 'event', event_name
+       FROM information_schema.events WHERE event_schema = DATABASE()`)).map((row) => ({
+		what: textIn(row, "what"),
+		name: textIn(row, "name")
+	}));
 }
 /** One table's definition, or nothing where there is no base table of that name. */
 async function read$1(db, name) {
@@ -1545,7 +1594,7 @@ async function read$1(db, name) {
 		const text = textAt(row, "Create Table");
 		return text === void 0 ? void 0 : tableOf(text);
 	} catch (error) {
-		if (faultOf(error).errno === NO_SUCH_TABLE) return void 0;
+		if (faultOf(error).errno === 1146) return void 0;
 		throw error;
 	}
 }
@@ -1656,18 +1705,12 @@ function isOldEnough(version) {
 	}
 	return true;
 }
-/** Refuses a server or a database on which a promise of the runner would not hold. */
-async function requireInnoDbOnMySql(db) {
+/** Refuses a server on which a promise of the runner would not hold. */
+async function requireMySql(db) {
 	const [server] = await db.rows("SELECT VERSION() AS version, COALESCE(DATABASE(), '') AS database_name");
 	const version = textIn(server, "version");
 	if (version.toLowerCase().includes("mariadb") || !isOldEnough(version)) throw new Error(`the runner works on MySQL ${OLDEST.join(".")} and later, and this server says it is ${version}`);
 	if (textIn(server, "database_name") === "") throw new Error("the connection names no database, and the runner changes the one it names");
-	const others = await db.rows(`SELECT table_name AS name, engine AS engine FROM information_schema.tables
-     WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND engine <> 'InnoDB'`);
-	if (others.length > 0) {
-		const tables = others.map((row) => `${textIn(row, "name")} (${textIn(row, "engine")})`);
-		throw new Error(`only InnoDB undoes a statement that is cut off, and these tables are of another engine: ${tables.join(", ")}`);
-	}
 }
 /** One connection's share of a run. */
 var Turn = class {
@@ -1686,11 +1729,11 @@ var Turn = class {
 	/** `reconnect` where the next file has to start in a new session. */
 	async run() {
 		const { lockName, files, pace } = this.#job;
-		await requireInnoDbOnMySql(this.#db);
+		await requireMySql(this.#db);
+		await this.#job.begin(this.#db);
 		await this.#db.run("SET SESSION wait_timeout = ?", [pace.idleSeconds]);
 		await this.#db.fix();
 		if (lockName !== null && !await this.#lock(lockName)) return STOPPED;
-		await this.#record.make();
 		const unsettled = await this.#takeOver();
 		if (unsettled !== void 0) return unsettled;
 		const rows = await rowsOf(this.#db);
@@ -1717,6 +1760,8 @@ var Turn = class {
 		if ((await rowsOf(this.#db)).hasTakenOver) return void 0;
 		const { finished, unfinished } = await this.#job.earlier(this.#db.connection);
 		this.#db.stray();
+		requireSameNames(this.#job.files, finished);
+		await this.#record.make();
 		if (unfinished.length > 0) return earlierUnfinished(unfinished);
 		await this.#record.takeOver(finished);
 	}
@@ -1724,24 +1769,23 @@ var Turn = class {
 		const owed = owes(file, rows);
 		if (owed.is === "done") return void 0;
 		if (owed.is === "changed") return textChanged(file, owed.number);
+		if (owed.is === "missing") return statementGone(file, owed.number);
+		if (file.units.some(({ reads }) => reads === "last id")) this.#db.stray();
 		await this.#db.fix();
-		let next = owed.is === "unit" ? owed.unit : void 0;
+		let from = owed.is === "unit" ? owed.unit.number : file.statements + 1;
 		if (owed.is === "unit" && owed.cutOff !== null) {
 			const settled = await this.#settle(file, owed.unit, owed.cutOff);
 			if (settled !== "did not happen" && settled !== "happened") return settled;
-			if (settled === "happened") next = recordedFrom(file, owed.unit.number + 1);
+			if (settled === "happened") from += 1;
 		}
-		if (next !== void 0) {
-			if (hasLostSession(file, next)) return sessionGone(file, next);
-			const ended = await this.#unitsFrom(file, next);
-			if (ended !== void 0) return ended;
-		}
+		const ended = await this.#unitsFrom(file, from);
+		if (ended !== void 0) return ended;
 		await this.#record.close(file.name);
 		this.#job.tell({
 			kind: "finished",
 			file: file.name
 		});
-		return file.units.some(({ kind }) => kind === "other") ? "reconnect" : void 0;
+		return file.units.some(({ leavesSession }) => leavesSession) ? "reconnect" : void 0;
 	}
 	/** What became of the unit a runner died in, or the question for a person where nobody can tell. */
 	async #settle(file, unit, { hash, attempts }) {
@@ -1761,74 +1805,113 @@ var Turn = class {
 		}
 		return verdict === "did not happen" && attempts >= MOST_ATTEMPTS ? diedTooOften(file, unit, attempts) : verdict;
 	}
-	async #unitsFrom(file, next) {
-		for (const { kind, number, text } of file.units) {
-			if (kind !== "session" || number > next.number) continue;
-			await this.#db.run(text);
-			this.#db.stray();
-		}
+	/** A session line before `from` runs again, since what it set went with the session it ran in. */
+	async #unitsFrom(file, from) {
 		for (const unit of file.units) {
-			if (unit.number < next.number) continue;
+			if (unit.kind !== "session" && unit.number < from) continue;
 			if (this.#job.signal.aborted) return STOPPED;
-			const { name, statements } = file;
+			const lost = unit.kind === "session" ? null : lostFor(file, unit, from);
+			if (lost !== null) return sessionGone(file, unit, lost);
+			const ended = await this.#unit(file, unit);
+			if (ended !== void 0) return ended;
+		}
+	}
+	/** Runs one unit and marks it finished, each kind at the moment that suits it. */
+	async #unit(file, unit) {
+		let before = null;
+		let ended;
+		switch (unit.kind) {
+			case "session":
+				ended = await this.#attempts(file, unit, async () => {
+					this.#db.stray();
+					await this.#statements(file, unit);
+				});
+				break;
+			case "data":
+				ended = await this.#attempts(file, unit, async () => {
+					await this.#begin(file, unit, null);
+					await this.#db.run("START TRANSACTION");
+					await this.#statements(file, unit);
+					await this.#record.finish(file.name, unit);
+				});
+				break;
+			case "structure":
+				ended = await this.#attempts(file, unit, async () => {
+					before = await this.#tables.before(unit.structure);
+					await this.#begin(file, unit, before);
+					await this.#statements(file, unit);
+				});
+				ended ??= await this.#finish(file, unit);
+				break;
+			case "block":
+			case "other":
+				ended = await this.#attempts(file, unit, async () => {
+					before = await this.#tables.before(null);
+					await this.#begin(file, unit, before);
+					this.#db.stray();
+					await this.#statements(file, unit);
+				});
+				this.#tables.forget();
+				ended ??= await this.#finish(file, unit);
+		}
+		if (ended === void 0) await this.#job.after(this.#db, file, unit, before);
+		return ended;
+	}
+	async #begin(file, unit, before) {
+		await this.#record.begin(file.name, unit, before);
+		this.#waits.server.reset();
+	}
+	/** Apart from the attempts, because the statement has happened: a refusal here must leave its row. */
+	async #finish(file, unit) {
+		return await this.#whileBusy(file, unit, {
+			work: async () => await this.#record.finish(file.name, unit),
+			held: async () => ({
+				tables: [RECORD],
+				holders: await holdersOf(this.#db, [RECORD])
+			}),
+			text: ({ holders }) => unrecorded(file, unit, holders)
+		});
+	}
+	/** `once` until it goes through or MySQL refuses it for good, which leaves no row of the unit. */
+	async #attempts(file, unit, once) {
+		const { name, statements } = file;
+		const work = async () => {
 			this.#job.tell({
 				kind: "running",
 				file: name,
 				statement: unit.number,
 				count: statements
 			});
-			const ended = await this.#unit(file, unit);
-			if (ended !== void 0) return ended;
-			await this.#job.after(this.#db, file, unit);
-		}
-	}
-	async #unit(file, unit) {
+			try {
+				await once();
+			} catch (error) {
+				if (faultOf(error).errno !== null) {
+					await this.#db.run("ROLLBACK");
+					await this.#record.drop(name, unit);
+				}
+				throw error;
+			}
+		};
 		try {
-			const ended = await this.#whileBusy(file, unit, async () => await this.#attempt(file, unit), { hasHappened: false });
-			if (ended !== void 0) return ended;
+			return await this.#whileBusy(file, unit, {
+				work,
+				held: async () => await this.#heldFor(unit),
+				text: ({ tables, holders }) => gaveUp(file, unit, tables, holders)
+			});
 		} catch (error) {
 			if (error instanceof HalfBlock) return halfBlock(file, unit, error);
 			const { errno, message } = faultOf(error);
 			if (errno === null) throw error;
-			const text = refusedBy(file, unit, message);
-			const { name } = file;
 			return {
 				kind: "refused",
 				file: name,
 				statement: unit.number,
-				text,
+				text: refusedBy(file, unit, message),
 				error: {
 					errno,
 					message
 				}
 			};
-		}
-		if (unit.kind === "block" || unit.kind === "other") this.#tables.forget();
-		if (unit.kind === "session" || unit.kind === "data") return void 0;
-		const finish = async () => await this.#record.finish(file.name, unit);
-		return await this.#whileBusy(file, unit, finish, { hasHappened: true });
-	}
-	/** The unit once. Where MySQL refuses it, nothing of it is left, its row included. */
-	async #attempt(file, unit) {
-		if (unit.kind === "session") {
-			this.#db.stray();
-			await this.#job.send(this.#db, file, unit, unit.text);
-			return;
-		}
-		try {
-			const before = unit.kind === "data" ? null : await this.#tables.before(unit.kind === "structure" ? structureOf(unit.text) : null);
-			await this.#record.begin(file.name, unit, before);
-			this.#waits.server.reset();
-			if (unit.kind === "data") await this.#db.run("START TRANSACTION");
-			if (unit.kind === "other" || unit.kind === "block") this.#db.stray();
-			await this.#statements(file, unit);
-			if (unit.kind === "data") await this.#record.finish(file.name, unit);
-		} catch (error) {
-			if (!(error instanceof HalfBlock) && faultOf(error).errno !== null) {
-				await this.#db.run("ROLLBACK");
-				await this.#record.drop(file.name, unit);
-			}
-			throw error;
 		}
 	}
 	async #statements(file, unit) {
@@ -1840,8 +1923,8 @@ var Turn = class {
 			throw new HalfBlock(text, error);
 		}
 	}
-	/** Runs `work` until no busy table stops it, or for as long as the runner's patience lasts. */
-	async #whileBusy(file, unit, work, { hasHappened }) {
+	/** Does `work` until nothing busy stops it, or for as long as the runner's patience lasts. */
+	async #whileBusy(file, unit, { work, held, text }) {
 		for (;;) {
 			try {
 				await work();
@@ -1850,22 +1933,18 @@ var Turn = class {
 				if (!faultOf(error).isBusy) throw error;
 			}
 			const pause = this.#waits.busy(unit).next();
-			const { tables, holders } = await this.#busyTables(hasHappened ? null : unit);
-			if (pause === void 0) {
-				const text = hasHappened ? unrecorded(file, unit, holders) : gaveUp(file, unit, tables, holders);
-				return {
-					kind: "busy",
-					file: file.name,
-					statement: unit.number,
-					text,
-					tables,
-					holders
-				};
-			}
+			const on = await held();
+			if (pause === void 0) return {
+				kind: "busy",
+				file: file.name,
+				statement: unit.number,
+				text: text(on),
+				...on
+			};
 			this.#job.tell({
 				kind: "waiting",
 				for: "a busy table",
-				tables
+				...on
 			});
 			await this.#rest(pause);
 			if (this.#job.signal.aborted) return STOPPED;
@@ -1879,15 +1958,11 @@ var Turn = class {
 			await this.#db.run("SELECT 1");
 		}
 	}
-	/** The tables of a unit that others have open, or all of its tables where that cannot be read. No unit is the record alone. */
-	async #busyTables(unit) {
-		if (unit === null) return {
-			tables: [RECORD],
-			holders: await holdersOf(this.#db, [RECORD])
-		};
+	/** The tables of a unit that others have open, or all of its tables where that cannot be read. */
+	async #heldFor(unit) {
 		const words = new Set(tokensOf(unit.text).map(nameIn));
 		const named = (await tableNames(this.#db)).filter((name) => words.has(name));
-		const tied = unit.kind === "structure" ? this.#tables.touched(structureOf(unit.text)) : [];
+		const tied = unit.kind === "structure" ? this.#tables.touched(unit.structure) : [];
 		const tables = [.../* @__PURE__ */ new Set([...named, ...tied])];
 		const holders = await holdersOf(this.#db, [...tables, RECORD]);
 		const held = [...new Set((holders ?? []).map(({ table }) => table))];
@@ -1957,33 +2032,52 @@ async function runFiles(job) {
 // migrator/check.ts
 const COPIES = "MySQL cannot do this while others write to the table, so every write to it waits until the statement is done, which on a large table takes long. Where that matters, look for a statement that MySQL does in place, or run it at a quiet hour.";
 /**
-* The statement with a demand that writes go on during it, or nothing where the
-* question has no use: a table that only gets another name is not read at all.
+* A demand of the statement's own is never replaced, since MySQL has to refuse
+* here what it would refuse later. A table that only gets another name is not
+* read at all, and dropping an index changes no row, so neither is asked about.
 */
-function inPlace(text) {
-	const { act } = structureOf(text);
-	if (act.does !== "alter" || act.clauses.length === 0) return void 0;
-	switch (keyword(tokensOf(text)[0])) {
-		case "ALTER": return `${text}, ALGORITHM=INPLACE, LOCK=NONE`;
-		case "CREATE": return `${text} ALGORITHM=INPLACE LOCK=NONE`;
-		default: return;
-	}
+function meanwhile(unit) {
+	if (unit.kind !== "structure" || unit.structure.does !== "alter") return "writes go on";
+	const { by, clauses, demands } = unit.structure;
+	const { algorithm, lock } = demands;
+	if (algorithm === "COPY" || lock === "SHARED" || lock === "EXCLUSIVE") return "writes wait";
+	if (algorithm === "INSTANT" || lock === "NONE") return "writes go on";
+	if (by === "DROP INDEX" || clauses.length === 0) return "writes go on";
+	const more = [...algorithm === null ? ["ALGORITHM=INPLACE"] : [], ...lock === null ? ["LOCK=NONE"] : []];
+	return { asks: [unit.text, ...more].join(by === "ALTER TABLE" ? ", " : " ") };
 }
-function unsettled(before, now) {
-	return before.size === now.size && [...before].every(([name, { hash }]) => now.get(name)?.hash === hash) ? "It leaves every table's definition as it was, so a run that is cut off here cannot tell whether it happened. Leave it out where it changes nothing. Swap two names through a third one, in statements of their own." : "The runner cannot tell from the tables' definitions that this statement did what it says, so a run that is cut off here would need a person. Write it as one or more statements that each add, drop, change or rename columns, indexes, constraints or tables by name.";
-}
-async function requireEmpty(connect, pace) {
+const UNSETTLED = {
+	"did not happen": "It leaves every table's definition as it was, so a run that is cut off here cannot tell whether it happened. Leave it out where it changes nothing. Swap two names through a third one, in statements of their own.",
+	"cannot tell": "The runner cannot tell from the tables' definitions that this statement did what it says, so a run that is cut off here would need a person. Write it as one or more statements that each add, drop, change or rename columns, indexes, constraints or tables by name."
+};
+/** The name of the check's own database, which has to be empty. */
+async function emptyDatabase(connect, pace) {
 	const db = new Database(await connect(), pace);
 	try {
-		const [first] = await tableNames(db);
-		if (first !== void 0) throw new Error(`check needs an empty database, and this one has the table ${first}`);
+		const [first] = await holdings(db);
+		if (first !== void 0) throw new Error(`check needs an empty database, and this one has the ${first.what} ${first.name}`);
+		const [row] = await db.rows("SELECT COALESCE(DATABASE(), '') AS name");
+		return textIn(row, "name");
 	} finally {
 		await db.close();
 	}
 }
+/**
+* Whether the text writes the check's own database in front of something that is
+* in it. A name before a dot is a table's or its alias's as often, so the text
+* alone cannot tell, and MySQL itself refuses a database there is not.
+*/
+async function namesDatabase(db, own, text) {
+	const tokens = tokensOf(text);
+	const behind = tokens.flatMap((token, index) => {
+		return isMark(tokens[index + 1], ".") && isSameName(nameIn(token) ?? "", own) ? nameIn(tokens[index + 2]) ?? [] : [];
+	});
+	if (behind.length === 0) return false;
+	return (await holdings(db)).some(({ name }) => behind.some((each) => isSameName(each, name)));
+}
 async function checkOf(options, pace) {
 	const { connect, files, afterEach } = options;
-	await requireEmpty(connect, pace);
+	const own = await emptyDatabase(connect, pace);
 	const unchecked = new Set(options.unchecked);
 	const refusals = [];
 	const copies = [];
@@ -2000,8 +2094,8 @@ async function checkOf(options, pace) {
 		for (const unit of file.units) for (const text of refusedByText(unit)) remark(refusals, file, unit, text);
 	}
 	const isRefused = ({ name }, { number }) => refusals.some(({ file, statement }) => file === name && statement === number);
-	/** Every table as it was after the last statement; nothing where one ran that nobody asks about. */
-	let last = null;
+	/** The tables of another engine that have been refused, each at the statement that showed it first. */
+	const others = /* @__PURE__ */ new Set();
 	const outcome = await runFiles({
 		connect,
 		lockName: null,
@@ -2014,36 +2108,37 @@ async function checkOf(options, pace) {
 		tell: () => void 0,
 		signal: new AbortController().signal,
 		pace,
+		begin: async () => await Promise.resolve(),
 		send: async (db, file, unit, text) => {
-			if (unit.kind !== "structure" || unchecked.has(file.name)) return await db.run(text);
-			last ??= await readAll(db);
-			const asked = inPlace(text);
-			if (asked !== void 0) try {
-				return await db.run(asked);
+			const how = unchecked.has(file.name) ? "writes go on" : meanwhile(unit);
+			if (typeof how === "object") try {
+				return await db.run(how.asks);
 			} catch (error) {
 				if (faultOf(error).errno === null) throw error;
 			}
 			await db.run(text);
-			if (asked !== void 0) remark(copies, file, unit, COPIES);
+			if (how !== "writes go on") remark(copies, file, unit, COPIES);
 		},
-		after: async (db, file, unit) => {
-			if (unchecked.has(file.name)) {
-				last = null;
-				return;
-			}
-			if (unit.kind === "structure" && last !== null) {
-				const before = last;
+		after: async (db, file, unit, before) => {
+			if (unchecked.has(file.name)) return;
+			if (unit.kind === "data" && await namesDatabase(db, own, unit.text)) remark(refusals, file, unit, NO_DATABASE);
+			if (unit.kind === "structure") {
 				const now = await readAll(db);
-				last = now;
-				if (settle({
+				for (const [name, { engine }] of now) {
+					if (engine === "InnoDB" || others.has(name)) continue;
+					others.add(name);
+					const text = `The table ${name} has the engine ${engine}, which does not undo a statement that is cut off. Leave the engine out or write ENGINE=InnoDB.`;
+					remark(refusals, file, unit, text);
+				}
+				const verdict = settle({
 					unit,
 					hash: unit.hash,
 					isUnchecked: false,
-					before: beforeOf(before, touchedBy(structureOf(unit.text), before)),
+					before,
 					now
-				}) !== "happened" && !isRefused(file, unit)) remark(refusals, file, unit, unsettled(before, now));
+				});
+				if (verdict !== "happened" && !isRefused(file, unit)) remark(refusals, file, unit, UNSETTLED[verdict]);
 			}
-			if (unit.kind === "block" || unit.kind === "other") last = null;
 			const answer = await afterEach?.(db.connection, {
 				file: file.name,
 				statement: unit.number
@@ -2079,12 +2174,21 @@ function requireKeepAlive(connection) {
 	connection.destroy();
 	throw new Error(`the connection needs enableKeepAlive: true and a keepAliveInitialDelay of ${SHORTEST_DELAY} to ${LONGEST_DELAY} milliseconds. Without them a runner whose server vanishes in the middle of a statement waits for two hours before it notices`);
 }
+async function requireInnoDb(db) {
+	const others = await db.rows(`SELECT table_name AS name, engine AS engine FROM information_schema.tables
+     WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND engine <> 'InnoDB'`);
+	if (others.length > 0) {
+		const tables = others.map((row) => `${textIn(row, "name")} (${textIn(row, "engine")})`);
+		throw new Error(`only InnoDB undoes a statement that is cut off, and these tables are of another engine: ${tables.join(", ")}`);
+	}
+}
 async function migrateWith(options, pace) {
 	return await runFiles({
 		...options,
 		connect: async () => requireKeepAlive(await options.connect()),
 		unchecked: new Set(options.unchecked),
 		pace,
+		begin: requireInnoDb,
 		send: async (db, _file, _unit, text) => await db.run(text),
 		after: async () => await Promise.resolve()
 	});
@@ -2096,48 +2200,76 @@ async function holderOf(db, lockName) {
 	const holder = numberAt(row, "holder");
 	return holder === 0 ? null : holder;
 }
+/** Where a file stands, or nothing where it owes nothing. */
+function standingOf(file, rows) {
+	const owed = owes(file, rows);
+	if (owed.is === "done") return null;
+	const died = rows.find(({ isFinished }) => !isFinished);
+	const standing = (statement) => ({
+		at: {
+			file: file.name,
+			statement
+		},
+		isCutOff: died !== void 0
+	});
+	if (died !== void 0) return standing(died.number);
+	switch (owed.is) {
+		case "unit": return standing(owed.unit.number);
+		case "changed":
+		case "missing": return standing(owed.number);
+		case "closing": return standing(0);
+	}
+}
 async function read(db, { files, earlier }, isRunning) {
 	const rows = await rowsOf(db);
 	const finished = rows.hasTakenOver ? [] : (await earlier(db.connection)).finished;
-	const owing = files.flatMap(({ name, units }) => {
-		const owed = owes({ units }, rows.of(name));
-		if (owed.is === "done" || finished.includes(name)) return [];
-		const died = rows.of(name).find(({ isFinished }) => !isFinished);
-		const next = owed.is === "unit" ? owed.unit.number : owed.is === "changed" ? owed.number : 0;
-		return [{
-			file: name,
-			statement: died?.number ?? next,
-			isCutOff: died !== void 0
-		}];
-	});
-	const { file, statement, isCutOff } = owing.find((place) => place.isCutOff) ?? owing[0] ?? {};
-	const at = file === void 0 || statement === void 0 ? null : {
-		file,
-		statement
+	requireSameNames(files, finished);
+	const owing = files.filter(({ name }) => !finished.includes(name)).flatMap((file) => standingOf(file, rows.of(file.name)) ?? []);
+	const { at, isCutOff } = owing.find((each) => each.isCutOff) ?? owing[0] ?? {
+		at: null,
+		isCutOff: false
 	};
 	if (isRunning) return {
 		kind: "running",
 		at
 	};
-	if (at !== null && isCutOff === true) return {
+	if (at !== null && isCutOff) return {
 		kind: "cut-off",
 		...at
 	};
 	if (at === null && rows.hasTakenOver) return { kind: "up-to-date" };
 	return {
 		kind: "behind",
-		files: owing.map((place) => place.file),
+		files: owing.map((each) => each.at.file),
 		isEarlierToBeTakenOver: !rows.hasTakenOver
 	};
 }
+const isSamePlace = (one, other) => one?.file === other.file && one.statement === other.statement;
 async function statusOf(options, pace) {
 	const db = new Database(await options.connect(), pace);
 	try {
+		/** Where the last reading found a unit unfinished that nobody was at. */
+		let left = null;
 		for (;;) {
 			const holder = await holderOf(db, options.lockName);
 			const status = await read(db, options, holder !== null);
-			if (holder === await holderOf(db, options.lockName)) return status;
+			if (holder !== await holderOf(db, options.lockName)) continue;
+			if (status.kind !== "cut-off" || isSamePlace(left, status)) return status;
+			left = status;
 		}
+	} finally {
+		await db.close();
+	}
+}
+async function recordedOf({ connect }, pace) {
+	const db = new Database(await connect(), pace);
+	try {
+		const rows = await rowsOf(db);
+		const isDone = (file) => rows.of(file).some(({ number }) => number === 0);
+		return {
+			finished: rows.files.filter(isDone),
+			unfinished: rows.files.filter((file) => !isDone(file))
+		};
 	} finally {
 		await db.close();
 	}
@@ -2151,8 +2283,12 @@ async function migrate(options) {
 async function status(options) {
 	return await statusOf(options, PACE);
 }
+/** Which files the record of a database holds. Reads only, and waits for no runner. */
+async function recorded(options) {
+	return await recordedOf(options, PACE);
+}
 /** Runs every file on an empty database and says which statements a cut-off run could not go on from. */
 async function check(options) {
 	return await checkOf(options, PACE);
 }
-export { check, migrate, migrationFile, status };
+export { check, migrate, migrationFile, recorded, status };

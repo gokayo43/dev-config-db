@@ -2,7 +2,7 @@ import { isForeign } from "../.github/actions/_lib/foreign.ts";
 
 import { numberAt, textIn } from "./database.ts";
 import type { Database, Value } from "./database.ts";
-import { faultOf } from "./faults.ts";
+import { faultOf, NO_SUCH_TABLE } from "./faults.ts";
 import type { Unit } from "./file.ts";
 import { WHOLE_FILE } from "./owed.ts";
 import type { Row } from "./owed.ts";
@@ -29,8 +29,6 @@ const CREATE = `CREATE TABLE IF NOT EXISTS \`${RECORD}\` (
   PRIMARY KEY (\`file\`, \`number\`)
 ) ENGINE=InnoDB`;
 
-const NO_SUCH_TABLE = 1146;
-
 const NOW = "CURRENT_TIMESTAMP(3)";
 
 function textsIn(parsed: unknown, key: string): ReadonlyMap<string, string> {
@@ -46,6 +44,8 @@ function textsIn(parsed: unknown, key: string): ReadonlyMap<string, string> {
 
 export interface Rows {
   readonly hasTakenOver: boolean;
+  /** Every file with a row, whoever's it is. */
+  readonly files: readonly string[];
   readonly of: (file: string) => readonly Row[];
 }
 
@@ -73,7 +73,11 @@ export async function rowsOf(db: Database): Promise<Rows> {
       isFinished: numberAt(row, "isFinished") === 1,
     });
   }
-  return { hasTakenOver: byFile.has(TAKEN_OVER), of: (file) => byFile.get(file) ?? [] };
+  return {
+    hasTakenOver: byFile.has(TAKEN_OVER),
+    files: [...byFile.keys()].filter((file) => file !== TAKEN_OVER),
+    of: (file) => byFile.get(file) ?? [],
+  };
 }
 
 /** The record, as the runner that holds the lock writes it. */
@@ -172,7 +176,7 @@ function quoted(text: string): string {
 export const byHand = {
   happened: (file: string, { number, hash }: Unit): string =>
     `UPDATE \`${RECORD}\` SET \`finished\` = ${NOW}, \`hash\` = '${hash}' WHERE \`file\` = ${quoted(file)} AND \`number\` = ${number};`,
-  didNotHappen: (file: string, { number }: Unit): string =>
+  didNotHappen: (file: string, number: number): string =>
     `DELETE FROM \`${RECORD}\` WHERE \`file\` = ${quoted(file)} AND \`number\` = ${number};`,
   done: (file: string): string =>
     `INSERT INTO \`${RECORD}\` (\`file\`, \`number\`, \`hash\`, \`attempts\`, \`started\`, \`finished\`) VALUES (${quoted(file)}, ${WHOLE_FILE}, '', 1, ${NOW}, ${NOW});`,

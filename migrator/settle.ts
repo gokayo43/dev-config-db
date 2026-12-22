@@ -2,8 +2,8 @@ import { linesOf } from "./definition.ts";
 import type { Line, Table } from "./definition.ts";
 import type { Unit } from "./file.ts";
 import { hashOf } from "./hash.ts";
-import { isSameName, structureOf } from "./structure.ts";
-import type { Act, Clause, Structure } from "./structure.ts";
+import { isSameName, tablesOf } from "./structure.ts";
+import type { Clause, Structure, What } from "./structure.ts";
 
 /** Every table of the database, by name. The runner's own is left out. */
 export type Reading = ReadonlyMap<string, Table>;
@@ -28,8 +28,8 @@ export interface CutOff {
 }
 
 /** The tables a statement names in a table's place, and those tied to one of them by a foreign key. */
-export function touchedBy({ tables }: Structure, reading: Reading): ReadonlySet<string> {
-  const named = new Set(tables.map(({ name }) => name));
+export function touchedBy(structure: Structure, reading: Reading): ReadonlySet<string> {
+  const named = new Set(tablesOf(structure).map(({ name }) => name));
   const touched = new Set(named);
   for (const [name, { references }] of reading) {
     if (named.has(name)) for (const parent of references) touched.add(parent);
@@ -61,48 +61,41 @@ export function differing({ texts, hashes }: Before, now: Reading): readonly str
  * statement cannot have made these names. A table that is new stands for none.
  */
 function originsAfter(
-  act: Act,
+  act: Structure,
   names: Iterable<string>,
 ): ReadonlyMap<string, string | null> | undefined {
   const origins = new Map<string, string | null>([...names].map((name) => [name, name]));
   const pairs = act.does === "rename" ? act.pairs : [];
   const moves = act.does === "alter" && act.to !== null ? [{ from: act.table, to: act.to }] : pairs;
   for (const { from, to } of moves) {
-    const origin = origins.get(from);
-    origins.delete(from);
-    if (origin === undefined || origins.has(to)) return undefined;
-    origins.set(to, origin);
+    const origin = origins.get(from.name);
+    origins.delete(from.name);
+    if (origin === undefined || origins.has(to.name)) return undefined;
+    origins.set(to.name, origin);
   }
   if (act.does === "create") {
-    if (origins.has(act.table)) return undefined;
-    origins.set(act.table, null);
+    if (origins.has(act.table.name)) return undefined;
+    origins.set(act.table.name, null);
   }
-  if (act.does === "drop") for (const table of act.tables) origins.delete(table);
+  if (act.does === "drop") for (const { name } of act.tables) origins.delete(name);
   return origins;
 }
 
-function find(
-  lines: readonly Line[],
-  what: Exclude<Clause, { does: "unknown" }>["what"] | "constraint",
-  name: string,
-): Line | undefined {
-  return lines.find(
-    (line) =>
-      isSameName(line.name, name) &&
-      (what === "constraint"
-        ? line.what === "foreign key" || line.what === "check" || line.what === "key"
-        : line.what === what),
-  );
+function find(lines: readonly Line[], what: What, name: string): Line | undefined {
+  return lines.find((line) => line.what === what && isSameName(line.name, name));
 }
 
-/** One clause drops a thing and another adds one of the same name, which together change it. */
-function isReplaced(clause: Clause, clauses: readonly Clause[]): boolean {
-  if (clause.does !== "add" && clause.does !== "drop") return false;
-  const opposite = clause.does === "add" ? "drop" : "add";
-  return clauses.some(
-    (other) =>
-      other.does === opposite && other.what === clause.what && isSameName(other.name, clause.name),
-  );
+type Named = Extract<Clause, { readonly name: string }>;
+
+/**
+ * What a clause is about. `CONSTRAINT` is what had that name before. An index
+ * may have a foreign key's name and stays when that is dropped, so it is the
+ * last thing the name is taken for.
+ */
+function subjectOf({ what, name }: Named, was: readonly Line[]): What | undefined {
+  if (what !== "constraint") return what;
+  const kinds: readonly What[] = ["foreign key", "check", "key"];
+  return kinds.find((kind) => find(was, kind, name) !== undefined);
 }
 
 function isShown(
@@ -111,18 +104,27 @@ function isShown(
   was: readonly Line[],
   is: readonly Line[],
 ): boolean {
-  if (clause.does === "unnamed" || clause.does === "unknown") return false;
-  const before = find(was, clause.what, clause.name);
-  const after = find(is, clause.what, clause.name);
-  if (clause.does === "change" || isReplaced(clause, clauses)) {
+  if (!("name" in clause)) return false;
+  const what = subjectOf(clause, was);
+  if (what === undefined) return false;
+  const before = find(was, what, clause.name);
+  const after = find(is, what, clause.name);
+  // One clause drops a thing and another adds one of the same name, which together change it.
+  const isReplaced = clauses.some(
+    (other) =>
+      ((clause.does === "add" && other.does === "drop") ||
+        (clause.does === "drop" && other.does === "add")) &&
+      subjectOf(other, was) === what &&
+      isSameName(other.name, clause.name),
+  );
+  if (clause.does === "change" || isReplaced) {
     return before !== undefined && after !== undefined && before.text !== after.text;
   }
   if (clause.does === "add") return before === undefined && after !== undefined;
   if (before === undefined || after !== undefined) return false;
   return (
     clause.does === "drop" ||
-    (find(was, clause.what, clause.to) === undefined &&
-      find(is, clause.what, clause.to) !== undefined)
+    (find(was, what, clause.to) === undefined && find(is, what, clause.to) !== undefined)
   );
 }
 
@@ -135,17 +137,17 @@ interface Said {
   readonly all: ReadonlySet<string>;
 }
 
-function saidBy(act: Act): Said {
+function saidBy(act: Structure): Said {
   const tables = new Set<string>();
   const columns = new Set<string>();
   const all = new Set<string>();
-  if (act.does === "rename") {
-    for (const { from, to } of act.pairs) tables.add(from.toLowerCase()).add(to.toLowerCase());
+  const pairs = act.does === "rename" ? act.pairs : [];
+  for (const { from, to } of act.does === "alter" ? [{ from: act.table, to: act.to }] : pairs) {
+    if (to !== null) tables.add(from.name.toLowerCase()).add(to.name.toLowerCase());
   }
   if (act.does === "alter") {
-    if (act.to !== null) tables.add(act.table.toLowerCase()).add(act.to.toLowerCase());
     for (const clause of act.clauses) {
-      if (clause.does === "unnamed" || clause.does === "unknown") continue;
+      if (!("name" in clause)) continue;
       const names = clause.does === "rename" ? [clause.name, clause.to] : [clause.name];
       const parts = clause.does === "add" ? clause.parts : [];
       const isPrimary = clause.what === "key" && isSameName(clause.name, "PRIMARY");
@@ -183,18 +185,18 @@ function withoutTable({ what, name, text }: Line, table: string): string {
 }
 
 function tookPlace(
-  { act, tables }: Structure,
+  act: Structure,
   before: Before,
   now: Reading,
   differ: readonly string[],
 ): boolean {
-  const named = new Set(tables.map(({ name }) => name));
+  const named = new Set(tablesOf(act).map(({ name }) => name));
   if (differ.some((name) => !named.has(name) && !before.texts.has(name))) return false;
 
   const origins = originsAfter(act, [...before.texts.keys(), ...before.hashes.keys()]);
   if (origins === undefined || origins.size !== now.size) return false;
 
-  const altered = act.does === "alter" ? (act.to ?? act.table) : undefined;
+  const altered = act.does === "alter" ? (act.to ?? act.table).name : undefined;
   const said = saidBy(act);
   for (const [name, origin] of origins) {
     const table = now.get(name);
@@ -230,5 +232,5 @@ export function settle({ unit, hash, isUnchecked, before, now }: CutOff): Verdic
   if (unit.kind !== "structure" || before === null) return "cannot tell";
   const differ = differing(before, now);
   if (differ.length === 0) return isUnchecked ? "cannot tell" : "did not happen";
-  return tookPlace(structureOf(unit.text), before, now, differ) ? "happened" : "cannot tell";
+  return tookPlace(unit.structure, before, now, differ) ? "happened" : "cannot tell";
 }

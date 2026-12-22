@@ -4,13 +4,11 @@ import { textIn } from "./database.ts";
 import type { Database } from "./database.ts";
 import { tableOf } from "./definition.ts";
 import type { Table } from "./definition.ts";
-import { faultOf } from "./faults.ts";
+import { faultOf, NO_SUCH_TABLE } from "./faults.ts";
 import { RECORD } from "./record.ts";
 import { beforeOf, touchedBy } from "./settle.ts";
 import type { Before, Reading } from "./settle.ts";
 import type { Structure } from "./structure.ts";
-
-const NO_SUCH_TABLE = 1146;
 
 export async function tableNames(db: Database): Promise<readonly string[]> {
   const rows = await db.rows(
@@ -19,6 +17,21 @@ export async function tableNames(db: Database): Promise<readonly string[]> {
     [RECORD],
   );
   return rows.map((row) => textIn(row, "name"));
+}
+
+/** Everything the database holds, the runner's own table and what an older file may have made included. */
+export async function holdings(
+  db: Database,
+): Promise<readonly { readonly what: string; readonly name: string }[]> {
+  const rows = await db.rows(
+    `SELECT IF(table_type = 'VIEW', 'view', 'table') AS what, table_name AS name
+       FROM information_schema.tables WHERE table_schema = DATABASE()
+     UNION ALL SELECT LOWER(routine_type), routine_name
+       FROM information_schema.routines WHERE routine_schema = DATABASE()
+     UNION ALL SELECT 'event', event_name
+       FROM information_schema.events WHERE event_schema = DATABASE()`,
+  );
+  return rows.map((row) => ({ what: textIn(row, "what"), name: textIn(row, "name") }));
 }
 
 /** One table's definition, or nothing where there is no base table of that name. */

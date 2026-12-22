@@ -5,7 +5,7 @@ import { faultOf } from "./faults.ts";
 import type { MigrationFile, Unit } from "./file.ts";
 import { nameIn, tokensOf } from "./lexer.ts";
 import type { Event, Holder, Outcome } from "./outcome.ts";
-import { hasLostSession, owes, recordedFrom } from "./owed.ts";
+import { lostFor, owes, requireSameNames } from "./owed.ts";
 import type { Row } from "./owed.ts";
 import { Patience } from "./pace.ts";
 import type { Pace } from "./pace.ts";
@@ -17,12 +17,13 @@ import {
   halfBlock,
   refusedBy,
   sessionGone,
+  statementGone,
   textChanged,
   unrecorded,
 } from "./person.ts";
 import { Record, RECORD, rowsOf } from "./record.ts";
 import { differing, settle } from "./settle.ts";
-import { structureOf } from "./structure.ts";
+import type { Before } from "./settle.ts";
 import { readAll, tableNames, Tables } from "./tables.ts";
 
 /** What an earlier way of working had done in this database, by the names of its files. */
@@ -40,10 +41,17 @@ export interface Job {
   readonly tell: (event: Event) => void;
   readonly signal: AbortSignal;
   readonly pace: Pace;
+  /** Asked on every new connection, before anything runs. */
+  readonly begin: (db: Database) => Promise<void>;
   /** Hands one statement to MySQL. */
   readonly send: (db: Database, file: MigrationFile, unit: Unit, text: string) => Promise<void>;
-  /** The unit has happened and is on record. */
-  readonly after: (db: Database, file: MigrationFile, unit: Unit) => Promise<void>;
+  /** The unit has happened and is on record. `before` is what the record held while it ran. */
+  readonly after: (
+    db: Database,
+    file: MigrationFile,
+    unit: Unit,
+    before: Before | null,
+  ) => Promise<void>;
 }
 
 const STOPPED: Outcome = { kind: "stopped" };
@@ -65,6 +73,19 @@ class HalfBlock extends Error {
     super(cause.message, { cause });
     this.statement = statement;
   }
+}
+
+/** The tables that keep a statement waiting, and who has them open where that may be read. */
+interface Held {
+  readonly tables: readonly string[];
+  readonly holders: readonly Holder[] | null;
+}
+
+/** What the runner tries, what it says of who stands in the way, and what it tells a person in the end. */
+interface Waiting {
+  readonly work: () => Promise<void>;
+  readonly held: () => Promise<Held>;
+  readonly text: (held: Held) => string;
 }
 
 /** What outlives a connection: how long the run has waited, for the server and for one unit. */
@@ -99,8 +120,8 @@ function isOldEnough(version: string): boolean {
   return true;
 }
 
-/** Refuses a server or a database on which a promise of the runner would not hold. */
-async function requireInnoDbOnMySql(db: Database): Promise<void> {
+/** Refuses a server on which a promise of the runner would not hold. */
+async function requireMySql(db: Database): Promise<void> {
   const [server] = await db.rows(
     "SELECT VERSION() AS version, COALESCE(DATABASE(), '') AS database_name",
   );
@@ -112,16 +133,6 @@ async function requireInnoDbOnMySql(db: Database): Promise<void> {
   }
   if (textIn(server, "database_name") === "") {
     throw new Error("the connection names no database, and the runner changes the one it names");
-  }
-  const others = await db.rows(
-    `SELECT table_name AS name, engine AS engine FROM information_schema.tables
-     WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND engine <> 'InnoDB'`,
-  );
-  if (others.length > 0) {
-    const tables = others.map((row) => `${textIn(row, "name")} (${textIn(row, "engine")})`);
-    throw new Error(
-      `only InnoDB undoes a statement that is cut off, and these tables are of another engine: ${tables.join(", ")}`,
-    );
   }
 }
 
@@ -144,11 +155,11 @@ class Turn {
   /** `reconnect` where the next file has to start in a new session. */
   async run(): Promise<Outcome | "reconnect"> {
     const { lockName, files, pace } = this.#job;
-    await requireInnoDbOnMySql(this.#db);
+    await requireMySql(this.#db);
+    await this.#job.begin(this.#db);
     await this.#db.run("SET SESSION wait_timeout = ?", [pace.idleSeconds]);
     await this.#db.fix();
     if (lockName !== null && !(await this.#lock(lockName))) return STOPPED;
-    await this.#record.make();
     const unsettled = await this.#takeOver();
     if (unsettled !== undefined) return unsettled;
     const rows = await rowsOf(this.#db);
@@ -174,6 +185,8 @@ class Turn {
     if ((await rowsOf(this.#db)).hasTakenOver) return undefined;
     const { finished, unfinished } = await this.#job.earlier(this.#db.connection);
     this.#db.stray();
+    requireSameNames(this.#job.files, finished);
+    await this.#record.make();
     if (unfinished.length > 0) return earlierUnfinished(unfinished);
     await this.#record.takeOver(finished);
     return undefined;
@@ -186,22 +199,22 @@ class Turn {
     const owed = owes(file, rows);
     if (owed.is === "done") return undefined;
     if (owed.is === "changed") return textChanged(file, owed.number);
+    if (owed.is === "missing") return statementGone(file, owed.number);
+    // The last file's rows have left the session an id that this one could read.
+    if (file.units.some(({ reads }) => reads === "last id")) this.#db.stray();
     await this.#db.fix();
-    let next = owed.is === "unit" ? owed.unit : undefined;
+    let from = owed.is === "unit" ? owed.unit.number : file.statements + 1;
     if (owed.is === "unit" && owed.cutOff !== null) {
       const settled = await this.#settle(file, owed.unit, owed.cutOff);
       if (settled !== "did not happen" && settled !== "happened") return settled;
-      if (settled === "happened") next = recordedFrom(file, owed.unit.number + 1);
+      if (settled === "happened") from += 1;
     }
-    if (next !== undefined) {
-      if (hasLostSession(file, next)) return sessionGone(file, next);
-      const ended = await this.#unitsFrom(file, next);
-      if (ended !== undefined) return ended;
-    }
+    const ended = await this.#unitsFrom(file, from);
+    if (ended !== undefined) return ended;
     await this.#record.close(file.name);
     this.#job.tell({ kind: "finished", file: file.name });
-    // Whatever a statement of this kind left in the session must not reach the next file.
-    return file.units.some(({ kind }) => kind === "other") ? "reconnect" : undefined;
+    // Whatever a statement left in the session must not reach the next file.
+    return file.units.some(({ leavesSession }) => leavesSession) ? "reconnect" : undefined;
   }
 
   /** What became of the unit a runner died in, or the question for a person where nobody can tell. */
@@ -226,75 +239,111 @@ class Turn {
       : verdict;
   }
 
-  async #unitsFrom(file: MigrationFile, next: Unit): Promise<Outcome | undefined> {
-    for (const { kind, number, text } of file.units) {
-      if (kind !== "session" || number > next.number) continue;
-      await this.#db.run(text);
-      this.#db.stray();
-    }
+  /** A session line before `from` runs again, since what it set went with the session it ran in. */
+  async #unitsFrom(file: MigrationFile, from: number): Promise<Outcome | undefined> {
     for (const unit of file.units) {
-      if (unit.number < next.number) continue;
+      if (unit.kind !== "session" && unit.number < from) continue;
       if (this.#job.signal.aborted) return STOPPED;
-      const { name, statements } = file;
-      this.#job.tell({ kind: "running", file: name, statement: unit.number, count: statements });
+      const lost = unit.kind === "session" ? null : lostFor(file, unit, from);
+      if (lost !== null) return sessionGone(file, unit, lost);
       const ended = await this.#unit(file, unit);
       if (ended !== undefined) return ended;
-      await this.#job.after(this.#db, file, unit);
     }
     return undefined;
   }
 
+  /** Runs one unit and marks it finished, each kind at the moment that suits it. */
   async #unit(file: MigrationFile, unit: Unit): Promise<Outcome | undefined> {
+    let before: Before | null = null;
+    let ended: Outcome | undefined;
+    switch (unit.kind) {
+      case "session":
+        ended = await this.#attempts(file, unit, async () => {
+          this.#db.stray();
+          await this.#statements(file, unit);
+        });
+        break;
+      case "data":
+        ended = await this.#attempts(file, unit, async () => {
+          await this.#begin(file, unit, null);
+          await this.#db.run("START TRANSACTION");
+          await this.#statements(file, unit);
+          await this.#record.finish(file.name, unit);
+        });
+        break;
+      case "structure":
+        ended = await this.#attempts(file, unit, async () => {
+          before = await this.#tables.before(unit.structure);
+          await this.#begin(file, unit, before);
+          await this.#statements(file, unit);
+        });
+        ended ??= await this.#finish(file, unit);
+        break;
+      case "block":
+      case "other":
+        ended = await this.#attempts(file, unit, async () => {
+          before = await this.#tables.before(null);
+          await this.#begin(file, unit, before);
+          this.#db.stray();
+          await this.#statements(file, unit);
+        });
+        this.#tables.forget();
+        ended ??= await this.#finish(file, unit);
+    }
+    if (ended === undefined) await this.#job.after(this.#db, file, unit, before);
+    return ended;
+  }
+
+  async #begin(file: MigrationFile, unit: Unit, before: Before | null): Promise<void> {
+    await this.#record.begin(file.name, unit, before);
+    this.#waits.server.reset();
+  }
+
+  /** Apart from the attempts, because the statement has happened: a refusal here must leave its row. */
+  async #finish(file: MigrationFile, unit: Unit): Promise<Outcome | undefined> {
+    return await this.#whileBusy(file, unit, {
+      work: async () => await this.#record.finish(file.name, unit),
+      held: async () => ({ tables: [RECORD], holders: await holdersOf(this.#db, [RECORD]) }),
+      text: ({ holders }) => unrecorded(file, unit, holders),
+    });
+  }
+
+  /** `once` until it goes through or MySQL refuses it for good, which leaves no row of the unit. */
+  async #attempts(
+    file: MigrationFile,
+    unit: Unit,
+    once: () => Promise<void>,
+  ): Promise<Outcome | undefined> {
+    const { name, statements } = file;
+    const work = async (): Promise<void> => {
+      this.#job.tell({ kind: "running", file: name, statement: unit.number, count: statements });
+      try {
+        await once();
+      } catch (error) {
+        if (faultOf(error).errno !== null) {
+          await this.#db.run("ROLLBACK");
+          await this.#record.drop(name, unit);
+        }
+        throw error;
+      }
+    };
     try {
-      const ended = await this.#whileBusy(file, unit, async () => await this.#attempt(file, unit), {
-        hasHappened: false,
+      return await this.#whileBusy(file, unit, {
+        work,
+        held: async () => await this.#heldFor(unit),
+        text: ({ tables, holders }) => gaveUp(file, unit, tables, holders),
       });
-      if (ended !== undefined) return ended;
     } catch (error) {
       if (error instanceof HalfBlock) return halfBlock(file, unit, error);
       const { errno, message } = faultOf(error);
       if (errno === null) throw error;
-      const text = refusedBy(file, unit, message);
-      const { name } = file;
       return {
         kind: "refused",
         file: name,
         statement: unit.number,
-        text,
+        text: refusedBy(file, unit, message),
         error: { errno, message },
       };
-    }
-    if (unit.kind === "block" || unit.kind === "other") this.#tables.forget();
-    if (unit.kind === "session" || unit.kind === "data") return undefined;
-    // Apart from the attempt, because the statement has happened: a refusal here must leave its row.
-    const finish = async (): Promise<void> => await this.#record.finish(file.name, unit);
-    return await this.#whileBusy(file, unit, finish, { hasHappened: true });
-  }
-
-  /** The unit once. Where MySQL refuses it, nothing of it is left, its row included. */
-  async #attempt(file: MigrationFile, unit: Unit): Promise<void> {
-    if (unit.kind === "session") {
-      this.#db.stray();
-      await this.#job.send(this.#db, file, unit, unit.text);
-      return;
-    }
-    try {
-      const before =
-        unit.kind === "data"
-          ? null
-          : await this.#tables.before(unit.kind === "structure" ? structureOf(unit.text) : null);
-      await this.#record.begin(file.name, unit, before);
-      this.#waits.server.reset();
-      if (unit.kind === "data") await this.#db.run("START TRANSACTION");
-      if (unit.kind === "other" || unit.kind === "block") this.#db.stray();
-      await this.#statements(file, unit);
-      if (unit.kind === "data") await this.#record.finish(file.name, unit);
-    } catch (error) {
-      if (!(error instanceof HalfBlock) && faultOf(error).errno !== null) {
-        await this.#db.run("ROLLBACK");
-        await this.#record.drop(file.name, unit);
-      }
-      throw error;
     }
   }
 
@@ -310,12 +359,11 @@ class Turn {
     }
   }
 
-  /** Runs `work` until no busy table stops it, or for as long as the runner's patience lasts. */
+  /** Does `work` until nothing busy stops it, or for as long as the runner's patience lasts. */
   async #whileBusy(
     file: MigrationFile,
     unit: Unit,
-    work: () => Promise<void>,
-    { hasHappened }: { readonly hasHappened: boolean },
+    { work, held, text }: Waiting,
   ): Promise<Outcome | undefined> {
     for (;;) {
       try {
@@ -325,21 +373,11 @@ class Turn {
         if (!faultOf(error).isBusy) throw error;
       }
       const pause = this.#waits.busy(unit).next();
-      const { tables, holders } = await this.#busyTables(hasHappened ? null : unit);
+      const on = await held();
       if (pause === undefined) {
-        const text = hasHappened
-          ? unrecorded(file, unit, holders)
-          : gaveUp(file, unit, tables, holders);
-        return {
-          kind: "busy",
-          file: file.name,
-          statement: unit.number,
-          text,
-          tables,
-          holders,
-        };
+        return { kind: "busy", file: file.name, statement: unit.number, text: text(on), ...on };
       }
-      this.#job.tell({ kind: "waiting", for: "a busy table", tables });
+      this.#job.tell({ kind: "waiting", for: "a busy table", ...on });
       await this.#rest(pause);
       if (this.#job.signal.aborted) return STOPPED;
     }
@@ -354,15 +392,11 @@ class Turn {
     }
   }
 
-  /** The tables of a unit that others have open, or all of its tables where that cannot be read. No unit is the record alone. */
-  async #busyTables(unit: Unit | null): Promise<{
-    readonly tables: readonly string[];
-    readonly holders: readonly Holder[] | null;
-  }> {
-    if (unit === null) return { tables: [RECORD], holders: await holdersOf(this.#db, [RECORD]) };
+  /** The tables of a unit that others have open, or all of its tables where that cannot be read. */
+  async #heldFor(unit: Unit): Promise<Held> {
     const words = new Set(tokensOf(unit.text).map(nameIn));
     const named = (await tableNames(this.#db)).filter((name) => words.has(name));
-    const tied = unit.kind === "structure" ? this.#tables.touched(structureOf(unit.text)) : [];
+    const tied = unit.kind === "structure" ? this.#tables.touched(unit.structure) : [];
     const tables = [...new Set([...named, ...tied])];
     const holders = await holdersOf(this.#db, [...tables, RECORD]);
     const held = [...new Set((holders ?? []).map(({ table }) => table))];

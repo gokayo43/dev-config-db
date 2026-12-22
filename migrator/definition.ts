@@ -1,13 +1,14 @@
 import { hashOf } from "./hash.ts";
 import { cutAt, isMark, keyword, nameIn, render, tokensOf, withDepth } from "./lexer.ts";
 import type { Token } from "./lexer.ts";
-import { elementOf } from "./structure.ts";
-import type { TableName, What } from "./structure.ts";
+import { elementOf, pointedAt } from "./structure.ts";
+import type { What } from "./structure.ts";
 
 /** One table as `SHOW CREATE TABLE` prints it, without the counter of `AUTO_INCREMENT`. */
 export interface Table {
   readonly text: string;
   readonly hash: string;
+  readonly engine: string;
   /** The tables its foreign keys point at. */
   readonly references: readonly string[];
 }
@@ -51,15 +52,15 @@ export function tableOf(createTable: string): Table {
     counter === undefined || value === undefined
       ? createTable
       : createTable.slice(0, counter.start) + createTable.slice(value.end).trimStart();
-  const references: TableName[] = [];
-  for (const element of elements) elementOf(element, references);
-  return { text, hash: hashOf(text), references: references.map(({ name }) => name) };
+  const engine = nameIn(options[options.findIndex((token) => keyword(token) === "ENGINE") + 2]);
+  const references = pointedAt(elements.flatMap(elementOf)).map(({ name }) => name);
+  return { text, hash: hashOf(text), engine: engine ?? "", references };
 }
 
 export function linesOf(text: string): readonly Line[] {
   const { elements, options } = partsOf(text);
   const lines = elements.map((tokens): Line => {
-    const [first] = elementOf(tokens, []);
+    const [first] = elementOf(tokens);
     const { what, name } = first?.does === "add" ? first : ({ what: "options", name: "" } as const);
     const names = tokens.flatMap((token) => (token.kind === "name" ? (nameIn(token) ?? []) : []));
     return {

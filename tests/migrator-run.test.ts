@@ -4,7 +4,7 @@ import { createConnection } from "mysql2/promise";
 
 import type { Event, Outcome } from "../migrator/outcome.ts";
 import { PACE } from "../migrator/pace.ts";
-import { statusOf } from "../migrator/status.ts";
+import { recordedOf, statusOf } from "../migrator/status.ts";
 import type { Status } from "../migrator/status.ts";
 
 import {
@@ -79,6 +79,38 @@ describe("a statement MySQL refuses", () => {
     expect(await record(database)).toEqual([]);
   });
 
+  for (const more of [[], [T]]) {
+    test(`at the top of a file${more.length === 0 ? " of SET lines alone" : ""} is refused like any other`, async () => {
+      await using database = await slice();
+      const told: Event[] = [];
+      const files = [file("1.sql", "SET time_zone = 'No/Where'", ...more)];
+      const ended = await migrated(database, files, { tell: (event) => told.push(event) });
+      expect(ended).toMatchObject({
+        kind: "refused",
+        file: "1.sql",
+        statement: 1,
+        error: { errno: 1298 },
+      });
+      expect(told).toEqual([
+        { kind: "running", file: "1.sql", statement: 1, count: more.length + 1 },
+      ]);
+      expect(await tables(database)).toEqual([]);
+    });
+  }
+
+  test("after a part of its work is not said to have changed nothing", async () => {
+    await using database = await slice(
+      T,
+      ROW,
+      "CREATE PROCEDURE p() BEGIN UPDATE t SET n = n + 1; UPDATE missing SET n = 1; END",
+    );
+    const ended = await migrated(database, [file("1.sql", "CALL p()")]);
+    expect(ended).toMatchObject({ kind: "refused", statement: 1, error: { errno: 1146 } });
+    expect(await numbers(database)).toEqual([1]);
+    expect(textOf(ended)).not.toContain("changed nothing");
+    expect(textOf(ended)).toContain("may have done a part of its work");
+  });
+
   test("in the middle of a locked block needs a person, since the statements before it have run", async () => {
     await using database = await slice(T, ROW);
     const ended = await migrated(database, [
@@ -151,15 +183,69 @@ describe("the record", () => {
     ]);
   });
 
+  test("says which files a database holds, whoever's they are, without the mark of the taking over", async () => {
+    await using database = await slice(T);
+    expect(await recordedOf(database, quick())).toEqual({ finished: [], unfinished: [] });
+    expect(await tables(database)).toEqual(["t"]);
+    const files = [
+      file("2.sql", ONE_MORE),
+      file("3.sql", ONE_MORE, "UPDATE missing SET n = 1"),
+      file("4.sql", ONE_MORE),
+    ];
+    await migrated(database, files, {
+      earlier: async () => await Promise.resolve({ finished: ["1.sql", "2.sql"], unfinished: [] }),
+    });
+    await using _runner = await visitor(database, `SELECT GET_LOCK('${database.name}', 0)`);
+    expect(await recordedOf(database, quick())).toEqual({
+      finished: ["1.sql", "2.sql"],
+      unfinished: ["3.sql"],
+    });
+  });
+
+  test("is not begun on names of an earlier way of working that no file has", async () => {
+    await using database = await slice(T, ROW);
+    const files = [file("0001_x.sql", ONE_MORE), file("0002_y.sql", ONE_MORE)];
+    const from = (...finished: readonly string[]) => ({
+      earlier: async () => await Promise.resolve({ finished, unfinished: [] }),
+    });
+    const said = await migrated(database, files, from("0001_x", "0002_y")).catch(String);
+    expect(said).toContain("0001_x has finished");
+    expect(said).toContain("0001_x.sql");
+    const { connect, name } = database;
+    const asked = { connect, lockName: name, files, ...from("0001_x", "0002_y") };
+    expect(await statusOf(asked, quick()).catch(String)).toContain("0001_x has finished");
+    expect(await database.ask("SHOW TABLES")).toHaveLength(1);
+    expect(await numbers(database)).toEqual([0]);
+
+    // Another branch's file beside one of these is no mistake.
+    expect(await migrated(database, files, from("0000_other", "0001_x.sql"))).toEqual({
+      kind: "up-to-date",
+    });
+    expect(await numbers(database)).toEqual([1]);
+  });
+
   const LEFT: readonly (readonly [what: string, set: string, next: string, errno: number])[] = [
     ["a variable", "SET @left = 5", "INSERT INTO t VALUES (2, @left)", 1048],
     ["a setting", "SET foreign_key_checks = 0", "INSERT INTO child VALUES (9)", 1452],
+    [
+      "a variable set in a locked block",
+      "LOCK TABLES child WRITE; SET @left = 5; UNLOCK TABLES",
+      "INSERT INTO t VALUES (2, @left)",
+      1048,
+    ],
+    [
+      "the id of a row",
+      "INSERT INTO ids VALUES (NULL)",
+      "INSERT INTO t VALUES (2, NULLIF(LAST_INSERT_ID(), 0))",
+      1048,
+    ],
   ];
   for (const [what, set, next, errno] of LEFT) {
     test(`${what} that a file leaves in the session does not reach the next one`, async () => {
       await using database = await slice(
         T,
         "CREATE TABLE child (t int NOT NULL, CONSTRAINT f FOREIGN KEY (t) REFERENCES t (id))",
+        "CREATE TABLE ids (id int NOT NULL AUTO_INCREMENT, PRIMARY KEY (id))",
       );
       const files = [file("1.sql", set, "DELETE FROM child"), file("2.sql", next)];
       expect(await migrated(database, files)).toMatchObject({
@@ -210,7 +296,10 @@ describe("a busy table", () => {
           tables: ["t"],
           holders: [{ table: "t", connection: holder, user: PROGRAM }],
         });
-        expect(told).toContainEqual({ kind: "waiting", for: "a busy table", tables: ["t"] });
+        const holders = ended.kind === "busy" ? ended.holders : null;
+        const running = { kind: "running", file: "1.sql", statement: 2, count: 2 } as const;
+        const waiting = { kind: "waiting", for: "a busy table", tables: ["t"], holders } as const;
+        expect(told.slice(1)).toEqual([running, waiting, running, waiting, running]);
         expect(await record(database)).toEqual(["1.sql/1"]);
       }
       expect(await migrated(database, files)).toEqual({ kind: "up-to-date" });
@@ -222,8 +311,18 @@ describe("a busy table", () => {
     await using database = await slice(T);
     await using _reader = await visitor(database, "START TRANSACTION", "SELECT * FROM t");
     const files = [file("1.sql", "ALTER TABLE t ADD COLUMN c int")];
-    const ended = await migrated(database, files, { pace: { ...quick(), patience: 1 } });
+    const told: Event[] = [];
+    const ended = await migrated(database, files, {
+      pace: { ...quick(), patience: 1 },
+      tell: (event) => told.push(event),
+    });
     expect(ended).toMatchObject({ kind: "busy", tables: ["t"], holders: null });
+    expect(told).toContainEqual({
+      kind: "waiting",
+      for: "a busy table",
+      tables: ["t"],
+      holders: null,
+    });
     expect(textOf(ended)).toContain("may not read which sessions");
   });
 
@@ -244,6 +343,31 @@ describe("a busy table", () => {
     expect(await migrated(database, files, { connect, pace })).toEqual({ kind: "up-to-date" });
     expect({ slept, questions }).toEqual({ slept: [10_000, 10_000], questions: 2 });
   }, 60_000);
+});
+
+describe("a statement that is not done behind a variable", () => {
+  const files = [file("1.sql", "SET @by = 1", "ALTER TABLE t ADD COLUMN c int")];
+  const ENDS: readonly (readonly [kind: Outcome["kind"], holding: string])[] = [
+    ["busy", "SELECT * FROM t"],
+    ["refused", "SET @nothing = 1"],
+  ];
+  for (const [kind, holding] of ENDS) {
+    test(`since it was ${kind}, is said to need the rest of the file by hand`, async () => {
+      const wrong = kind === "refused" ? ["ALTER TABLE t ADD COLUMN c varchar(9)"] : [];
+      await using database = await slice(T, ...wrong);
+      let ended: Outcome | undefined;
+      {
+        await using _reader = await visitor(database, "START TRANSACTION", holding);
+        ended = await migrated(database, files, { pace: { ...quick(), patience: 1 } });
+      }
+      expect(ended).toMatchObject({ kind, statement: 2 });
+      expect(textOf(ended)).not.toContain("it goes on at this statement");
+      expect(textOf(ended)).toContain("by hand from statement 2 on");
+      expect(await migrated(database, files)).toMatchObject({ kind: "needs-person", statement: 2 });
+      for (const line of sqlIn(textOf(ended))) await database.ask(line);
+      expect(await migrated(database, files)).toEqual({ kind: "up-to-date" });
+    }, 60_000);
+  }
 });
 
 describe("a row of the record that somebody else holds", () => {
@@ -521,13 +645,19 @@ describe("where the database stands", () => {
     expect(await tables(database)).toEqual(["t"]);
   });
 
-  /** `between` happens after the first look at the lock and before the record is read. */
-  async function askedAround(database: Slice, between: () => Promise<unknown>): Promise<Status> {
-    let looks = 0;
+  /** `between` happens once, right after the first question that holds `after`. */
+  async function askedAround(
+    database: Slice,
+    between: () => Promise<unknown>,
+    after = "IS_USED_LOCK",
+  ): Promise<Status> {
+    let hasHappened = false;
     const connect = through(database.connect, async (sql, ask) => {
       const answer = await ask();
-      if (sql.includes("IS_USED_LOCK")) looks += 1;
-      if (sql.includes("IS_USED_LOCK") && looks === 1) await between();
+      if (!hasHappened && sql.includes(after)) {
+        hasHappened = true;
+        await between();
+      }
       return answer;
     });
     return await asked({ ...database, connect });
@@ -549,6 +679,19 @@ describe("where the database stands", () => {
       await migrated(database, files);
     };
     expect(await askedAround(database, finish)).toEqual({ kind: "up-to-date" });
+  });
+
+  test("a runner that finishes the unit between the reading and the second look is not called cut off", async () => {
+    await using database = await slice();
+    await killed(database, files, "after", (sql) => sql.startsWith("ALTER"));
+    await database.ask(`SELECT GET_LOCK('${database.name}', 60)`);
+    await database.ask("DO RELEASE_ALL_LOCKS()");
+    const finish = async (): Promise<void> => {
+      await migrated(database, files);
+    };
+    expect(await askedAround(database, finish, "FROM `migration_statement`")).toEqual({
+      kind: "up-to-date",
+    });
   });
 });
 

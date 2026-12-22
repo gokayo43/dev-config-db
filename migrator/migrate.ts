@@ -1,5 +1,7 @@
 import type { Connection } from "mysql2/promise";
 
+import { textIn } from "./database.ts";
+import type { Database } from "./database.ts";
 import type { MigrationFile } from "./file.ts";
 import type { Event, Outcome } from "./outcome.ts";
 import type { Pace } from "./pace.ts";
@@ -36,12 +38,26 @@ function requireKeepAlive(connection: Connection): Connection {
   );
 }
 
+async function requireInnoDb(db: Database): Promise<void> {
+  const others = await db.rows(
+    `SELECT table_name AS name, engine AS engine FROM information_schema.tables
+     WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND engine <> 'InnoDB'`,
+  );
+  if (others.length > 0) {
+    const tables = others.map((row) => `${textIn(row, "name")} (${textIn(row, "engine")})`);
+    throw new Error(
+      `only InnoDB undoes a statement that is cut off, and these tables are of another engine: ${tables.join(", ")}`,
+    );
+  }
+}
+
 export async function migrateWith(options: MigrateOptions, pace: Pace): Promise<Outcome> {
   return await runFiles({
     ...options,
     connect: async () => requireKeepAlive(await options.connect()),
     unchecked: new Set(options.unchecked),
     pace,
+    begin: requireInnoDb,
     send: async (db, _file, _unit, text) => await db.run(text),
     after: async () => await Promise.resolve(),
   });
