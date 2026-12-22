@@ -8,12 +8,12 @@ pre-commit:
   commands:
     format:
       glob: "*.{js,ts,json,md}"
-      run: bunx oxfmt --check {staged_files}
+      run: bunx --no-install bun-tools fmt --check --no-error-on-unmatched-pattern {staged_files}
     lint:
       glob: "*.{js,ts}"
       # The same flag the `lint` script and CI carry: a directive that no longer
       # suppresses anything is an error there, so it has to be one here too.
-      run: bunx oxlint --report-unused-disable-directives-severity=error {staged_files}
+      run: bunx --no-install bun-tools lint --report-unused-disable-directives-severity=error --no-error-on-unmatched-pattern {staged_files}
     secrets:
       # --staged scans the index, not the working tree: a key that reaches a
       # commit is already burned.

@@ -115,9 +115,9 @@ comes only from the removal step's read.
 ## What it does
 
 1. Reclaims the container name — `db-gate-server-<digest of the job's
-workspace>` — so a run killed outright does not leave one for the next run to
+   workspace>` — so a run killed outright does not leave one for the next run to
    collide with. Derived rather than constant because the reclaim is a `docker
-rm --force`: on a self-hosted runner two jobs share one docker daemon, and
+   rm --force`: on a self-hosted runner two jobs share one docker daemon, and
    under one constant name each would kill the other's server mid-gate. A runner
    agent runs one job at a time and each has its own `_work` root, so the
    workspace separates concurrent jobs while staying the same across re-runs.

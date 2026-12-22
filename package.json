@@ -10,25 +10,22 @@
   },
   "type": "module",
   "scripts": {
-    "format": "oxfmt",
-    "format:check": "oxfmt --check",
-    "lint": "oxlint --report-unused-disable-directives-severity=error",
-    "typecheck": "bun check --no-script",
+    "format": "bun-tools fmt",
+    "format:check": "bun-tools fmt --check",
+    "lint": "bun-tools lint --report-unused-disable-directives-severity=error",
+    "typecheck": "bun-tools check",
     "knip": "knip",
     "check": "bun run format:check && bun run lint && bun run typecheck && bun run knip",
     "test": "bun test",
     "prepare": "lefthook install || true"
   },
   "devDependencies": {
-    "@gokayo43/dev-config": "github:gokayo43/dev-config#824511a2f27d0f0dbd54d7f4b9fa739697ff6ca2",
+    "@gokayo43/dev-config": "github:gokayo43/dev-config#a86b6d6a86f908935606340b52e60ec70181f1eb",
     "@types/bun": "1.4.2",
     "drizzle-orm": "0.45.2",
     "knip": "6.38.0",
     "lefthook": "2.1.12",
-    "mysql2": "3.25.0",
-    "oxfmt": "0.67.0",
-    "oxlint": "1.94.0",
-    "oxlint-tsgolint": "7.0.2008"
+    "mysql2": "3.25.0"
   },
   "packageManager": "bun@1.4.4",
   "lifecycle": "dev"

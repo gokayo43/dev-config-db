@@ -141,7 +141,7 @@ point of the gate rather than an obstacle in front of it. Two things are worth
 knowing before starting:
 
 - **A conversion is a data migration, not a type change.** `ALTER TABLE … MODIFY
-… TIMESTAMP` re-reads every existing value as if it were in the session's
+  … TIMESTAMP` re-reads every existing value as if it were in the session's
   current zone. If the rows were written under another zone, that is the moment
   the error is baked in.
 - **`TIMESTAMP` cannot hold an instant after 2038-01-19.** Probed: under
