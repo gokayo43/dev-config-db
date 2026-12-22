@@ -31,10 +31,11 @@ It needs MySQL 8.0.32 or newer, and every table InnoDB. It refuses MariaDB.
 - **An older version of the program finds a newer database up to date.** The
   runner looks at the files it is given and leaves the lines of others alone.
 
-**One state stays open.** The runner dies on a statement, and before the next
-run somebody changes by hand the very column, index or key that statement names,
-to something else than the statement does. The runner then takes that change for
-its own. Any other change by hand in between is noticed, and ends in a question.
+**One state stays open.** The runner dies on a structure change, and before the
+next run somebody changes by hand the very table, column, index or key that
+statement names, to something else than the statement does. The runner then takes
+that change for its own. A change by hand anywhere else in the tables'
+definitions is noticed after such a death, and ends in a question.
 
 ## How it knows
 
