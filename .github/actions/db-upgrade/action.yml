@@ -1,9 +1,10 @@
 name: Upgrade path gate
 description: >-
-  Replays the base ref's migrations into a database of its own, applies this
-  branch's on top, and requires the result to be the schema a fresh replay
-  already built. The duty dev-config's check.yml leaves to a workflow that
-  passes `database: external`, for the products this repo serves.
+  Refuses a change to a migration the base ref already has, then replays the
+  base ref's migrations into a database of its own, applies this branch's on
+  top, and requires the result to be the schema a fresh replay already built.
+  The duty dev-config's check.yml leaves to a workflow that passes
+  `database: external`, for the products this repo serves.
   docs/gates/db-upgrade.md is what it proves and what it cannot catch.
 
 inputs:

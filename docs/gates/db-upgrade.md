@@ -6,6 +6,10 @@ replayed into a database of this gate's own, this branch's are applied on top of
 the result, and the schema that comes out has to be the schema the replay step
 already built from empty. Identical, or the step fails.
 
+It holds the files behind that property as well: **a migration the base ref has
+stays as it is.** That is asked first, of git alone, because an edit that moves
+rows and not the schema leaves the two databases comparing equal.
+
 It is off by default and belongs to repos whose database is deployed somewhere.
 Before the first deploy there is nothing to converge on: rewriting, squashing or
 regenerating the whole lineage is free, and this gate would go red for work that
@@ -21,10 +25,12 @@ database gates in that job's place — on the argument that a wrapper replacing
 those gates carries the upgrade duty for its own dialects too. This is that
 duty, for MariaDB and MySQL 8.
 
-The argument below, the base-ref table and every refusal are dev-config's, and
-`upgrade.ts` and `base-lineage.ts` say where each is a checked-in copy of
-theirs. What is this repo's own is the journal, and it is at the end of this
-page.
+The argument below, the base-ref table and the refusals of a lineage's shape are
+dev-config's, and `upgrade.ts` and `base-lineage.ts` say where each is a
+checked-in copy of theirs. Two things are this repo's own: the journal, which is
+at the end of this page, and the refusal of a rewritten migration in
+`applied-migrations.ts`. Nothing in that second one is about MySQL, and dev-config's
+Postgres gate does not have it yet ([dev-config#262](https://github.com/gokayo43/dev-config/issues/262)).
 
 ## What it catches
 
@@ -40,13 +46,15 @@ nothing at all. Nothing errors. The two part company on the day of that commit
 and stay parted, and the symptom arrives later as a query against a column that
 exists in three environments and not in the fourth.
 
-Two shapes reach that the same way, and the gate refuses both:
+Two shapes reach that the same way:
 
 - **A migration that has already been applied is edited.** Adding the column to
-  the `CREATE TABLE` that made the table, rather than in a new file.
+  the `CREATE TABLE` that made the table, rather than in a new file. The gate
+  refuses the edit itself, whatever it does to the schema.
 - **A migration is inserted behind one that has already been applied.** What
   rebasing a generated migration under a colleague's produces: the file is new,
-  its place in the order is not.
+  its place in the order is not. The gate refuses it where the two schemas
+  differ for it.
 
 ## What drizzle's MySQL migrator actually does
 
@@ -62,9 +70,9 @@ limit 1` — and executes a migration only if `created_at < folderMillis`, the
 - it records that millisecond beside the SQL's hash. The hash is written and
   never read, so editing an applied migration is a silent no-op.
 
-The journal is a high-water mark and nothing else. A gate that compared
-migration files, or checked whether an already-committed migration was touched,
-would be guessing at this; replaying it is the only way to be told.
+The journal is a high-water mark and nothing else. What it does to a new
+migration depends on every clock in it, so the gate replays the lineage to be
+told. What it does to an edited one needs no replay: nothing, always.
 
 ## Which commit counts as the base
 
@@ -108,6 +116,15 @@ app boots against is the fresh one and is never touched by any of this.
 
 ## What it refuses
 
+- **A migration the base ref has that this branch rewrote**: its `.sql` file
+  changed, comments included, or gone; its journal entry gone or given another
+  clock (`when`); or the landed entries listed in another order. A renamed
+  migration is one that is gone. Every one of them is named in one run. An
+  entry's `idx`, `version` and `breakpoints` may change, since nothing in the
+  migrator reads them, and so may a snapshot, a test beside the migrations and a
+  `.sql` file no journal names.
+- **A journal that cannot be read**, on either side. Without it there is no
+  telling which migrations have run.
 - **A lineage the base ref carried that this tree does not have** — moved or
   deleted. A deployed database's journal names the migrations that built it, and
   relocating a lineage strands every database that has one.
@@ -142,9 +159,28 @@ Where there is no journal table at all, the check is skipped rather than failed:
 that is a migrator that keeps no journal, the re-runnable kind, and what grades
 it is the replay gate's second pass.
 
+## When a landed migration cannot run
+
+The gate takes the base ref's migrations as run, because it cannot know what a
+deployed database has. A migration that landed and then fails on a deployed
+database still has to be corrected in its own file, since the migrator stops at
+it and never reaches a later one. The same goes for a lineage that is squashed.
+The pull request that does it sets `upgrade-gate: false`, and puts it back as
+soon as it has landed. Until then no pull request is held to this page, so
+nothing else should land in between.
+
+A migrator that keeps no journal and runs every file each time is held to the
+rule too, though an edit would reach its deployed databases.
+
 ## What it cannot see
 
-- **Rows.** `--no-data` on both dumps. What a migration does to the data in a
+- **A migration run on a deployed database before it is on the base branch.** A
+  repo that migrates first and merges after can still edit such a migration in
+  its pull request, and this gate reads it as new.
+- **A new migration that a deployed database skips and that moves rows alone.**
+  Its clock is not later than the newest one that has run, and the two schemas
+  come out equal ([#71](https://github.com/gokayo43/dev-config-db/issues/71)).
+- **Rows.** `--no-data` on both dumps. What a new migration does to the data in a
   deployed database is not asked here — dev-config's `semantic-fixtures` is that
   question, and this repo does not carry it yet
   ([#4](https://github.com/gokayo43/dev-config-db/issues/4)).
