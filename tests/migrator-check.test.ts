@@ -46,6 +46,8 @@ const REFUSED: readonly (readonly [what: string, statement: string, says: string
   ["a column that stays as it is", "ALTER TABLE a MODIFY n int NOT NULL", "as it was"],
 
   ["a clause that is not about a named thing", "ALTER TABLE a COMMENT = 'x'", "by name"],
+  // MySQL makes no foreign key of it.
+  ["a REFERENCES beside a column", "ALTER TABLE a ADD COLUMN c int REFERENCES p (id)", "by name"],
   ["IF NOT EXISTS", "CREATE TABLE IF NOT EXISTS c (id int)", "IF NOT EXISTS hide"],
   ["IF EXISTS", "DROP TABLE IF EXISTS a", "IF EXISTS"],
   ["another engine", "CREATE TABLE c (id int) ENGINE = MEMORY", "engine MEMORY"],
@@ -111,9 +113,10 @@ describe("check refuses", () => {
   test("a statement MySQL refuses, and ends there", async () => {
     const { refusals } = await checked([
       file("1.sql", "ALTER TABLE missing ADD COLUMN c int"),
-      file("2.sql", "SET sql_mode = ''"),
+      file("2.sql", "SET sql_mode = ''", "ALTER TABLE missing ADD COLUMN c int"),
     ]);
-    expect(refusals).toMatchObject([{ file: "1.sql", statement: 1, line: 1 }]);
+    // What a text alone shows is said of every file.
+    expect(refusals.map(({ file: name }) => name)).toEqual(["1.sql", "2.sql"]);
     expect(refusals[0]?.text).toContain("doesn't exist");
   });
 
@@ -162,6 +165,7 @@ test("check accepts a statement of every shape the runner can settle", async () 
       "ALTER TABLE a ADD CONSTRAINT u UNIQUE (n, m), ADD CONSTRAINT k CHECK (n > 0), ADD CONSTRAINT f FOREIGN KEY (m) REFERENCES p (id) ON DELETE CASCADE",
       "ALTER TABLE a RENAME INDEX i TO j, ALTER INDEX u INVISIBLE",
       "ALTER TABLE a ALTER CHECK k NOT ENFORCED",
+      "ALTER TABLE a ALTER CONSTRAINT k ENFORCED",
       "CREATE INDEX covering ON a (m, n)",
       "ALTER TABLE p RENAME COLUMN id TO nr",
       "RENAME TABLE p TO q",
@@ -176,6 +180,8 @@ test("check accepts a statement of every shape the runner can settle", async () 
       "INSERT INTO a (q) SELECT nr FROM q",
       "UPDATE a JOIN q ON q.nr = a.q SET a.q = NULL",
       "DROP TABLE a, q",
+      "CREATE TABLE a (n int NOT NULL CONSTRAINT k CHECK (n > 0), CONSTRAINT l CHECK (n < 9))",
+      "ALTER TABLE a DROP CHECK k",
     ),
   ]);
   expect(report.refusals).toEqual([]);

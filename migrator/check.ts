@@ -146,17 +146,14 @@ export async function checkOf(options: CheckOptions, pace: Pace): Promise<CheckR
       if (typeof answer === "string") remark(refusals, file, unit, answer);
     },
   });
-  if (outcome.kind === "refused" || outcome.kind === "needs-person") {
+  if (outcome.kind === "busy") {
+    throw new Error(`check needs a database of its own. ${outcome.text}`);
+  }
+  if ("text" in outcome) {
     const { file, statement, text } = outcome;
     const units = files.find(({ name }) => name === file)?.units;
     const line = units?.find(({ number }) => number === statement)?.line ?? 1;
     refusals.push({ file, statement, line, text });
-  } else if (outcome.kind !== "up-to-date") {
-    throw new Error(
-      outcome.kind === "busy"
-        ? `check needs a database of its own. ${outcome.text}`
-        : "the check was stopped before its end",
-    );
   }
   const order = new Map(files.map(({ name }, index) => [name, index]));
   const inOrder = (one: Remark, other: Remark): number =>

@@ -8,6 +8,7 @@ import { statusOf } from "../migrator/status.ts";
 import type { Status } from "../migrator/status.ts";
 
 import {
+  PROGRAM,
   columns,
   file,
   killed,
@@ -159,7 +160,8 @@ describe("the record", () => {
 
 describe("a busy table", () => {
   const BUSY: readonly (readonly [what: string, holding: string, statement: string])[] = [
-    ["a structure statement", "SELECT * FROM t", "ALTER TABLE t ADD COLUMN c int"],
+    // MySQL copies the table beside the reader, and gives the copy up when it cannot put it in place.
+    ["a structure statement", "SELECT * FROM t", "ALTER TABLE t MODIFY n bigint NOT NULL"],
     ["a data statement", "SELECT * FROM t FOR UPDATE", "UPDATE t SET n = n + 10"],
   ];
   for (const [what, holding, statement] of BUSY) {
@@ -173,7 +175,7 @@ describe("a busy table", () => {
         holder = reader.id;
         // Taken when the first statement is done, so the run meets it at the second.
         let held = false;
-        const connect = through(database.connect, async (sql, ask) => {
+        const connect = through(database.connectAsAdmin, async (sql, ask) => {
           const answer = await ask();
           if (sql === ONE_MORE) held = true;
           else if (held && sql === "COMMIT") {
@@ -193,7 +195,7 @@ describe("a busy table", () => {
           file: "1.sql",
           statement: 2,
           tables: ["t"],
-          holders: [{ table: "t", connection: holder, user: "root" }],
+          holders: [{ table: "t", connection: holder, user: PROGRAM }],
         });
         expect(told).toContainEqual({ kind: "waiting", for: "a busy table", tables: ["t"] });
         expect(await record(database)).toEqual(["1.sql/1"]);
@@ -202,6 +204,15 @@ describe("a busy table", () => {
       expect(await numbers(database)).toEqual([what === "a data statement" ? 11 : 1]);
     }, 60_000);
   }
+
+  test("is named without its holders where the user may not read who they are", async () => {
+    await using database = await slice(T);
+    await using _reader = await visitor(database, "START TRANSACTION", "SELECT * FROM t");
+    const files = [file("1.sql", "ALTER TABLE t ADD COLUMN c int")];
+    const ended = await migrated(database, files, { pace: { ...quick(), patience: 1 } });
+    expect(ended).toMatchObject({ kind: "busy", tables: ["t"], holders: null });
+    expect(textOf(ended)).toContain("may not read which sessions");
+  });
 
   test("that is let go during a pause is no reason to stop, and the pause is not silent", async () => {
     await using database = await slice(T, ROW);
@@ -372,7 +383,7 @@ describe("the signal", () => {
     expect(await numbers(database)).toEqual([2]);
   });
 
-  test("ends the wait for another runner and the wait for a table", async () => {
+  test("ends the wait for another runner, for a table and for the server", async () => {
     await using database = await slice(T, ROW);
     await using other = await visitor(
       database,
@@ -392,6 +403,14 @@ describe("the signal", () => {
       await other.ask("DO RELEASE_ALL_LOCKS()");
     }
     expect(await record(database)).toEqual([]);
+
+    const stop = new AbortController();
+    const connect = async (): ReturnType<Slice["connect"]> =>
+      await createConnection({ host: "127.0.0.1", port: 1 });
+    const tell = (): void => stop.abort();
+    expect(await migrated(database, files, { connect, signal: stop.signal, tell })).toEqual({
+      kind: "stopped",
+    });
   }, 60_000);
 
   test("sleeps no longer than its signal in the pace the product runs at", async () => {
@@ -488,6 +507,25 @@ describe("what the runner does not work on", () => {
       await createConnection({ uri: url, enableKeepAlive: true, keepAliveInitialDelay: 1000 });
     expect(await migrated(database, files, { connect }).catch(String)).toContain("MariaDB");
   }, 300_000);
+
+  test("a MySQL older than the tests run on, and none that is newer", async () => {
+    await using database = await slice();
+    const ended = async (version: string): Promise<string> => {
+      const connect = through(database.connect, async (sql, ask) => {
+        const answer = await ask();
+        const [rows] = answer;
+        if (sql.includes("VERSION()") && Array.isArray(rows)) Object.assign(rows[0], { version });
+        return answer;
+      });
+      return JSON.stringify(await migrated(database, [], { connect }).catch(String));
+    };
+    for (const version of ["5.7.44", "8.0.9", "8.0.31-log"]) {
+      expect(await ended(version)).toContain(`says it is ${version}`);
+    }
+    for (const version of ["8.0.33", "8.4.0-log", "10.0.1"]) {
+      expect(await ended(version)).toBe(JSON.stringify({ kind: "up-to-date" }));
+    }
+  });
 
   test("a connection that would not notice a server that vanished", async () => {
     await using database = await slice();

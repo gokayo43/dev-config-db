@@ -2,7 +2,7 @@
   "name": "dev-config-db",
   "version": "0.1.0",
   "private": true,
-  "description": "The MySQL-family extension of @gokayo43/dev-config: one reusable workflow, for the two legacy repos whose database is MariaDB or MySQL 8.",
+  "description": "The MySQL-family extension of @gokayo43/dev-config: one reusable workflow for the two legacy repos whose database is MariaDB or MySQL 8, and a migration runner for MySQL 8.",
   "license": "MIT",
   "repository": {
     "type": "git",

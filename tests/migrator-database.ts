@@ -1,7 +1,7 @@
 import { randomUUIDv7 } from "bun";
 
 import { createConnection } from "mysql2/promise";
-import type { Connection, QueryOptions } from "mysql2/promise";
+import type { Connection, ConnectionOptions, QueryOptions } from "mysql2/promise";
 
 import { isForeign, isList } from "../.github/actions/_lib/foreign.ts";
 import type { Foreign } from "../.github/actions/_lib/foreign.ts";
@@ -22,6 +22,8 @@ export interface Slice extends AsyncDisposable {
   readonly name: string;
   /** A connection as a program would make one for the migrator. */
   readonly connect: Connect;
+  /** The same, by a user who may read what every session does. */
+  readonly connectAsAdmin: Connect;
   /** A question or a statement of somebody who is not the runner. */
   readonly ask: (sql: string) => Promise<readonly Foreign[]>;
 }
@@ -31,10 +33,12 @@ async function rowsOf(connection: Connection, sql: string): Promise<readonly For
   return isList(answer) ? answer.filter(isForeign) : [];
 }
 
-export async function slice(...statements: readonly string[]): Promise<Slice> {
+/** The user the runner logs in as. It has every right on a case's database and none beside it, as a program's has. */
+export const PROGRAM = "program";
+
+async function address(): Promise<ConnectionOptions & { readonly user: string }> {
   const url = new URL(await server(OLDEST_MIGRATED));
-  const name = `migrator_${randomUUIDv7("hex").replaceAll("-", "")}`;
-  const at = {
+  return {
     host: url.hostname,
     port: Number(url.port),
     user: decodeURIComponent(url.username),
@@ -42,13 +46,30 @@ export async function slice(...statements: readonly string[]): Promise<Slice> {
     enableKeepAlive: true,
     keepAliveInitialDelay: 10_000,
   };
+}
+
+let program: Promise<void> | undefined;
+
+async function makeProgram(): Promise<void> {
+  const at = await address();
+  const admin = await createConnection(at);
+  await admin.query("CREATE USER ?@'%' IDENTIFIED BY ?", [PROGRAM, at.password]);
+  await admin.query("GRANT ALL ON `migrator\\_%`.* TO ?@'%'", [PROGRAM]);
+  await admin.end();
+}
+
+export async function slice(...statements: readonly string[]): Promise<Slice> {
+  await (program ??= makeProgram());
+  const at = await address();
+  const name = `migrator_${randomUUIDv7("hex").replaceAll("-", "")}`;
   const own = await createConnection(at);
   await own.query(`CREATE DATABASE ${name}`);
   await own.query(`USE ${name}`);
   for (const statement of statements) await own.query(statement);
   return {
     name,
-    connect: async () => await createConnection({ ...at, database: name }),
+    connect: async () => await createConnection({ ...at, user: PROGRAM, database: name }),
+    connectAsAdmin: async () => await createConnection({ ...at, database: name }),
     ask: async (sql) => await rowsOf(own, sql),
     [Symbol.asyncDispose]: async () => {
       await own.query("ROLLBACK");
