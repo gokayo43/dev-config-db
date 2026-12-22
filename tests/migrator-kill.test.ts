@@ -441,10 +441,10 @@ describe("a file from before the check", () => {
 
 test("a statement that changed after the runner died in it is a question for a person", async () => {
   await using database = await slice(T);
-  await killedIn(database, [file("1.sql", "ALTER TABLE t ADD COLUMN c int")], "ALTER", "after");
+  await killedIn(database, [file("1.sql", "ALTER TABLE t ADD COLUMN c int")], "ALTER", "before");
   const files = [file("1.sql", "ALTER TABLE t ADD COLUMN d int")];
   const ended = await migrated(database, files);
   expect(ended).toMatchObject({ kind: "needs-person", statement: 1 });
   expect(await tables(database)).toEqual(["t"]);
-  expect(await columns(database, "t")).toEqual(["id", "n", "c"]);
+  expect(await columns(database, "t")).toEqual(["id", "n"]);
 });

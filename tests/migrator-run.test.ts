@@ -151,16 +151,24 @@ describe("the record", () => {
     ]);
   });
 
-  test("nothing a file leaves in the session reaches the next one", async () => {
-    await using database = await slice("CREATE TABLE short (t varchar(2) NOT NULL)");
-    const insert = "INSERT INTO short VALUES ('too long')";
-    const files = [file("1.sql", "SET sql_mode = ''", insert), file("2.sql", insert)];
-    expect(await migrated(database, files)).toMatchObject({
-      kind: "refused",
-      file: "2.sql",
-      error: { errno: 1406 },
+  const LEFT: readonly (readonly [what: string, set: string, next: string, errno: number])[] = [
+    ["a variable", "SET @left = 5", "INSERT INTO t VALUES (2, @left)", 1048],
+    ["a setting", "SET foreign_key_checks = 0", "INSERT INTO child VALUES (9)", 1452],
+  ];
+  for (const [what, set, next, errno] of LEFT) {
+    test(`${what} that a file leaves in the session does not reach the next one`, async () => {
+      await using database = await slice(
+        T,
+        "CREATE TABLE child (t int NOT NULL, CONSTRAINT f FOREIGN KEY (t) REFERENCES t (id))",
+      );
+      const files = [file("1.sql", set, "DELETE FROM child"), file("2.sql", next)];
+      expect(await migrated(database, files)).toMatchObject({
+        kind: "refused",
+        file: "2.sql",
+        error: { errno },
+      });
     });
-  });
+  }
 });
 
 describe("a busy table", () => {
