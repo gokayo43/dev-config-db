@@ -12,7 +12,7 @@ exact = true
 # The container the database gates' suites drive lives for the whole run, so the
 # hook that removes it has to be registered outside any one file — a top-level
 # afterAll in an imported module attaches to whichever file imported it first.
-preload = ["./tests/preload.ts"]
+preload = ["./node_modules/@gokayo43/dev-config/to-match-object.ts", "./tests/preload.ts"]
 
 # A floor, not a target, applied by the `--coverage` CI passes and by nothing
 # local — dev-config's docs/gates/test-suite.md. It grades the gate modules under

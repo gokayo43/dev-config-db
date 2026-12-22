@@ -20,7 +20,7 @@ jobs:
   # graded by tests/wrapper-inputs.test.ts, which this call's test-suite gate
   # runs.
   check:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@a3c0a1081e8b4d1f475bac84eec3efafc315a5bd # v0.84.1
+    uses: gokayo43/dev-config/.github/workflows/check.yml@8682b27dfb58c0c6a86a325569de822ec129da7d # v0.85.1
     with:
       # The contract wants the .env.example/.gitignore shape of a repo that has
       # an environment to document. This one has none to document: what it ships
