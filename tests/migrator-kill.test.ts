@@ -239,7 +239,7 @@ test("a run cut off anywhere, and the next one again, is finished as a run nobod
       },
     ),
     {
-      numRuns: 3,
+      numRuns: 45,
       reach: {
         enters: (steps, _again) => {
           const text = historyOf(steps)
