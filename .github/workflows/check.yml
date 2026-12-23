@@ -79,11 +79,13 @@ on:
           `external` runs this workflow's own database job — the repo's
           migrations replayed onto an empty database on the server it pinned,
           the upgrade path where it asks for one, the DATETIME catalogue, and
-          the app booted, probed and ramped against the result. It is
+          the app booted and probed against the result. It is
           dev-config's own spelling and its own value for exactly this: a
           workflow wrapping theirs runs the database gates in that job's place.
-          `none` is a repo with no schema. `postgres` is refused here rather
-          than served — a Postgres repo calls dev-config directly.
+          `none` is a repo with no schema. `postgres` fails the run: the
+          refusals job refuses it, while the call into dev-config still hands
+          it on, which starts their Postgres database job. A Postgres repo
+          calls dev-config directly.
         type: string
         default: none
       database-image:
@@ -137,15 +139,6 @@ on:
         type: string
         default: ""
       probe-timeout:
-        type: string
-        default: ""
-      capacity-script:
-        type: string
-        default: ""
-      capacity-path:
-        type: string
-        default: ""
-      route-allowlist:
         type: string
         default: ""
       datetime-allowlist:
@@ -209,12 +202,16 @@ jobs:
   # never see, and a gate nobody notices is off is the worst kind — so a call
   # that asks for one without asking for the job is refused rather than ignored.
   #
-  # A job rather than a step, because the only other job that always runs here
-  # is a `uses:` and a called workflow takes no steps of a caller's. It has no
-  # `if:` for the reason dev-config's own guard has none: a condition restating
-  # what the body tests is a second statement of one rule, and the half that
-  # gets forgotten is the guard. The body is the rule.
+  # A job rather than a step, because the only other job that runs on such a
+  # call is a `uses:`, and a called workflow takes no steps of a caller's. It
+  # runs only when the database job does not: every rule in it but the probe
+  # pair's can fire only on a call that leaves that job off, so with the job on
+  # none of them can, and the body does not ask which job runs. A job
+  # costs a consumer's run about a minute of waiting for a runner (measured on
+  # both consumers, 2026-11-15), and the probe pair is refused for those calls
+  # by the database job's first step instead.
   refusals:
+    if: inputs.database != 'external'
     # A label no runner carries queues the job until GitHub cancels it 24 hours
     # later, so what a consumer sees is a run that never started rather than
     # one that failed naming the reason — README's "Where it runs" is the whole
@@ -231,9 +228,6 @@ jobs:
           HEALTH_URL: ${{ inputs['health-url'] }}
           PROBE_COMMAND: ${{ inputs['probe-command'] }}
           PROBE_TIMEOUT: ${{ inputs['probe-timeout'] }}
-          CAPACITY_SCRIPT: ${{ inputs['capacity-script'] }}
-          CAPACITY_PATH: ${{ inputs['capacity-path'] }}
-          ROUTE_ALLOWLIST: ${{ inputs['route-allowlist'] }}
           # The two defaults above, written out a second time because a step
           # cannot read an input's declared default. tests/refusals.test.ts
           # holds the pairs together; `changed_from_default` below is why they
@@ -253,10 +247,6 @@ jobs:
             wrong=1
           }
 
-          # `external` is the value that asks for the database job, so it is
-          # what every rule below compares against — the input is dev-config's
-          # enum rather than a boolean of this workflow's own.
-          #
           # The rule has two shapes and this is the first: an input that
           # defaults to "" was passed iff it is non-empty.
           #
@@ -265,7 +255,7 @@ jobs:
           # returns non-zero, and the step would die on a rule that correctly
           # did not fire.
           needs_job() {
-            if [ "$DATABASE" != external ] && [ -n "$2" ]; then
+            if [ -n "$2" ]; then
               refuse "$1 needs database: external — $3, and this call leaves that job off"
             fi
             return 0
@@ -279,7 +269,7 @@ jobs:
           # over. It is the shape to avoid where a real default can live in the
           # job instead, which is where start-command's and health-url's do.
           changed_from_default() {
-            if [ "$DATABASE" != external ] && [ "$2" != "$3" ]; then
+            if [ "$2" != "$3" ]; then
               refuse "$1 needs database: external — $4, and this call leaves that job off"
             fi
             return 0
@@ -291,16 +281,10 @@ jobs:
             "the probe runs against the app the database job boots"
           needs_job probe-timeout "$PROBE_TIMEOUT" \
             "it bounds a probe the database job runs"
-          needs_job capacity-script "$CAPACITY_SCRIPT" \
-            "the ramp runs against the app the database job boots"
-          needs_job capacity-path "$CAPACITY_PATH" \
-            "the ramp runs against the app the database job boots"
-          needs_job route-allowlist "$ROUTE_ALLOWLIST" \
-            "the route floor is measured across the database job's ramp"
           needs_job start-command "$START_COMMAND" \
             "it is how the database job's boot step starts the app"
           needs_job health-url "$HEALTH_URL" \
-            "it is what the database job's boot step polls and what its ramp measures"
+            "it is what the database job's boot step polls"
           needs_job datetime-allowlist "$DATETIME_ALLOWLIST" \
             "it waives columns the database job's DATETIME step grades"
           changed_from_default upgrade-gate "$UPGRADE_GATE" "$UPGRADE_GATE_DEFAULT" \
@@ -308,18 +292,20 @@ jobs:
           changed_from_default database-image "$DATABASE_IMAGE" "$DATABASE_IMAGE_DEFAULT" \
             "it is the server the database job starts, and this call starts none"
 
-          # The one value of dev-config's enum this workflow does not serve. A
+          # The one value of dev-config's enum this workflow does not serve: a
           # repo whose database is Postgres wants their check.yml rather than
-          # this one, and passing it here would hand their Postgres job a repo
-          # that called this workflow for its MySQL-family gates.
+          # this one. The static call above still hands the value on, and so
+          # starts their Postgres database job; this refusal is what fails the
+          # run.
           if [ "$DATABASE" = postgres ]; then
             refuse "database: postgres is not a value this workflow serves — its database job is MariaDB and MySQL 8. A repo whose database is Postgres calls gokayo43/dev-config's check.yml directly."
           fi
 
-          # Asked whatever the job, because it is a fact about the pair rather
-          # than about the job: a bound with no command under it bounds nothing,
-          # and an input that reaches a step which never reads it is the class
-          # every refusal here exists to kill.
+          # A fact about the pair rather than about the job: a bound with no
+          # command under it bounds nothing, and an input that reaches a step
+          # which never reads it is the class every refusal here exists to
+          # kill. The database job's first step refuses the same pair in the
+          # same words, for the calls this job does not run on.
           if [ -z "$PROBE_COMMAND" ] && [ -n "$PROBE_TIMEOUT" ]; then
             refuse "probe-timeout needs probe-command — it bounds that command, and on its own it bounds nothing"
           fi
@@ -362,6 +348,22 @@ jobs:
           --tmpfs /data:size=64m
 
     steps:
+      # The refusals job's probe-pair rule, for the calls that job skips, and
+      # the first step, so that such a call is refused before anything is
+      # checked out, installed or migrated; the job's Redis service has started
+      # by then. tests/refusals.test.ts holds the two sentences to one text.
+      - name: Refuse a probe bound with no probe
+        env:
+          PROBE_COMMAND: ${{ inputs['probe-command'] }}
+          PROBE_TIMEOUT: ${{ inputs['probe-timeout'] }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$PROBE_COMMAND" ] && [ -n "$PROBE_TIMEOUT" ]; then
+            echo "::error::probe-timeout needs probe-command — it bounds that command, and on its own it bounds nothing"
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The upgrade gate replays the base ref's migrations, which are in the
@@ -388,18 +390,16 @@ jobs:
       # A step writes $GITHUB_ENV and $GITHUB_PATH and the runner folds both
       # into the environment of every LATER step; a step output cannot be
       # rewritten once set. So a migrator that prepended a directory of its own
-      # would otherwise decide what `bun` and `docker` mean, and what `curl` and
-      # `sha256sum` mean to the ramp's pinned fetch — the gate's own code never
-      # executing, or its dumps taken by something that was never the server, or
-      # a "verified" k6 of that repo's choosing, and the step green in every
-      # case. The database is read the same way and one step later, because the
-      # port it is on is docker's answer rather than this file's: the server
-      # step below publishes it and answers with the URL, as an output nothing
-      # afterwards can rewrite. None of the three reaches a value captured
-      # before the graded repo ran. This is the same bar `_lib/annotations.ts`
-      # sets against `::stop-commands::` and `db-replay/database.ts` sets
-      # against a migrator's stdout: what the gate grades is not the graded
-      # repo's to decide.
+      # would otherwise decide what `bun` and `docker` mean — the gate's own
+      # code never executing, or its dumps taken by something that was never the
+      # server, and the step green in either case. The database is read the same
+      # way and one step later, because the port it is on is docker's answer
+      # rather than this file's: the server step below publishes it and answers
+      # with the URL, as an output nothing afterwards can rewrite. None of the
+      # three reaches a value captured before the graded repo ran. This is the
+      # same bar `_lib/annotations.ts` sets against `::stop-commands::` and
+      # `db-replay/database.ts` sets against a migrator's stdout: what the gate
+      # grades is not the graded repo's to decide.
       - id: pinned
         run: |
           {
@@ -558,12 +558,14 @@ jobs:
           echo "PORT=$port" >> "$GITHUB_ENV"
 
       # Migrations applying says nothing about whether an app can run against
-      # what they built, a route table answering says nothing about whether any
-      # answer was right, and neither says anything about what the surface does
-      # under load. A step of this job rather than a job of its own, for the
-      # reason CONTEXT.md gives at "A database job". docs/gates/db-serving.md is
-      # the page.
-      - uses: gokayo43/dev-config-db/.github/actions/db-serving@b3cd3990995d6e823cf733e92171d0f15128b7a6
+      # what they built, and an app answering its health route says nothing
+      # about whether any answer was right. A step of this job rather than a job
+      # of its own, for the reason CONTEXT.md gives at "A database job".
+      # docs/gates/db-serving.md is the page.
+      #
+      # Pinned at the commit main's check.yml pins it at, whose db-serving is
+      # this tree's; the steps above keep the pin this line has for them.
+      - uses: gokayo43/dev-config-db/.github/actions/db-serving@0db4423777246b61aed8cf5a1b8623251f22667c
         with:
           # start-command's default lives here, beside health-url's in the step
           # above, and for the reason that step gives: an input default is
@@ -574,9 +576,6 @@ jobs:
           health-url: ${{ steps.app.outputs['health-url'] }}
           probe-command: ${{ inputs['probe-command'] }}
           probe-timeout: ${{ inputs['probe-timeout'] }}
-          capacity-script: ${{ inputs['capacity-script'] }}
-          capacity-path: ${{ inputs['capacity-path'] }}
-          route-allowlist: ${{ inputs['route-allowlist'] }}
           bun: ${{ steps.pinned.outputs.bun }}
           path: ${{ steps.pinned.outputs.path }}
 
@@ -586,9 +585,9 @@ jobs:
       # name may be claimed once per run, and two actions publishing under the
       # caller's one name would be the second of them failing on the duplicate.
       #
-      # A step that failed on the way to a number is exactly when its partial
-      # evidence is worth having — the schema a run never got to compare, the
-      # summary of a ramp that died, the output of an app that never answered.
+      # A step that failed partway is exactly when its partial evidence is worth
+      # having — the schema a run never got to compare, the output of an app
+      # that never answered.
       # Reproducing any of them by re-running with more printing is the shape of
       # debugging every diagnostic here exists to avoid, so the files leave the
       # run whatever happened to it.
@@ -598,15 +597,14 @@ jobs:
       # is cancelled — and a job that hit its own `timeout-minutes` above is
       # cancelled — so `cancelled()` is true and the step is skipped. That is
       # precisely the run whose evidence is worth most: an app that never came
-      # up, or a ramp that wedged, spending the budget and then losing
+      # up, or a probe that wedged, spending the budget and then losing
       # everything it wrote. `always()` is the literal true this needs.
       #
-      # server.log is copied while the app still holds it open, which is not a
-      # race to fix: the ramp needs the process alive, so there is no moment
-      # where the file is finished and the run is not. Read its tail as possibly
-      # torn. The boot step's own annotation, not this file, is what says an app
-      # failed to start.
-      - name: Publish what this job built, measured and read
+      # server.log is copied while the app still holds it open: nothing ends the
+      # app before this step, and the runner reaps it at the end of the job.
+      # Read its tail as possibly torn. The boot step's own annotation, not this
+      # file, is what says an app failed to start.
+      - name: Publish what this job built and read
         if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -618,9 +616,6 @@ jobs:
             ${{ runner.temp }}/replay-again.schema
             ${{ runner.temp }}/upgraded-from-base.schema
             ${{ runner.temp }}/server.log
-            ${{ runner.temp }}/capacity.json
-            ${{ runner.temp }}/route-log-before.json
-            ${{ runner.temp }}/route-log-after.json
           # Each of these is written by a step that may not have been reached.
           if-no-files-found: ignore
 

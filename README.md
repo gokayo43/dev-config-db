@@ -46,8 +46,8 @@ What this workflow adds to it:
 - **A docker daemon the runner can reach.** The server the database job grades
   is a container this workflow starts, and Redis is a service container beside
   it.
-- **An x64 Linux runner**, on any label: the database job's k6 is an x64 Linux
-  download, as dev-config's gates' tools are.
+- **An x64 Linux runner**, on any label: dev-config's gates' tools are x64 Linux
+  downloads.
 - **Passwordless `sudo` only for a sealed suite.** dev-config's test-suite gate
   runs the suite in a network namespace through `sudo`; a caller that sets
   `test-network` runs it unsealed and needs none.
@@ -127,8 +127,9 @@ jobs:
 `external` is dev-config's own value for this arrangement: their database job is
 Postgres, and it says a workflow wrapping theirs runs the database gates in that
 job's place. It is handed straight on, so one input decides both — and
-`database: postgres` is refused here rather than served, since a repo whose
-database is Postgres calls dev-config directly.
+`database: postgres` fails the run: the `refusals` job refuses it, while the
+call into dev-config still hands it on, which starts their Postgres database
+job. A repo whose database is Postgres calls dev-config directly.
 
 A repo whose server is MySQL 8 adds one line, pinned by digest the way it pins
 everything else:
@@ -184,9 +185,6 @@ here**, where it runs against the server that consumer pinned.
 | `health-url`             | `string`  |
 | `probe-command`          | `string`  |
 | `probe-timeout`          | `string`  |
-| `capacity-script`        | `string`  |
-| `capacity-path`          | `string`  |
-| `route-allowlist`        | `string`  |
 | `datetime-allowlist`     | `string`  |
 
 The first fourteen are handed to dev-config's `check.yml` unchanged, so
@@ -198,13 +196,13 @@ cannot: that a consumer of this workflow owes `ci-call`, that `runner` also
 places this workflow's own jobs, and that `setup-command` reaches the `static`
 job alone.
 
-The other twelve drive this workflow's own job and reach dev-config's
-`check.yml` under no name at all — `database` is the exception among them, since
-it decides a job here AND is handed on. Ten are spelled the way dev-config
-spells the same ten, and mean here what they mean there against another server:
-`database` adds the database job below, `upgrade-gate` adds its upgrade step,
-`db-gate-evidence` names the artifact it leaves behind, and the seven after them
-aim its boot, probe and ramp steps —
+`database` and every input below it drive this workflow's own job and reach
+dev-config's `check.yml` under no name at all — `database` is the exception
+among them, since it decides a job here AND is handed on. Seven are spelled the
+way dev-config spells the same seven, and mean here what they mean there
+against another server: `database` adds the database job below, `upgrade-gate`
+adds its upgrade step, `db-gate-evidence` names the artifact it leaves behind,
+and the four after them aim its boot and probe steps —
 [docs/gates/db-serving.md](docs/gates/db-serving.md) is what each one does. A
 consumer that moves between the two workflows writes one call either way, with
 one exception: `health-url` here also takes the `${PORT}` placeholder, and
@@ -262,11 +260,12 @@ this page has stopped accounting for.
 
 Every other input dev-config's `check.yml` declares is refused here rather than
 forwarded: `semantic-fixtures`, `timestamp-allowlist`, `backfill-seed`,
-`backfill-command`, `fuzz-seed` and `route-retire`. Each is aimed at a step of
-the Postgres database job this workflow leaves off — theirs refuses all six on a
-call passing `database: external`, so forwarding one would be this workflow
-sending a consumer a refusal from a job they never asked for — and the jobs below
-are what will answer them for this family.
+`backfill-command`, `fuzz-seed`, `route-retire`, `route-allowlist`,
+`capacity-script` and `capacity-path`. Each is aimed at a step of the Postgres
+database job this workflow leaves off — theirs refuses all nine on a call
+passing `database: external`, so forwarding one would be this workflow sending a
+consumer a refusal from a job they never asked for — and the planned steps below
+are where this family answers the ones it needs.
 
 `upgrade-gate` was on that list until dev-config stopped demanding its own
 upgrade gate of a caller passing `database: external`: the duty came here with
@@ -274,7 +273,15 @@ the value, and [docs/gates/db-upgrade.md](docs/gates/db-upgrade.md) is this
 workflow's answer to it for both products.
 
 Passing any input aimed at this repo's own database job without asking for that
-job is refused rather than ignored, which is what the `refusals` job is for. An
+job is refused rather than ignored, which is what the `refusals` job is for. It
+runs only on a call that leaves the database job off, since that is the only
+call such an input can be misplaced on. A job that starts straight after
+another on the same runner waits about a minute for it (measured on both
+consumers, 2026-11-15), so a job beyond a consumer's number of runners costs its
+run about that. One rule is not about the job: a
+`probe-timeout` with no `probe-command` is refused by the `refusals` job when
+the database job is off, and by the database job's first step when it is on,
+before anything is checked out, in the same words. An
 input that defaults to empty is refused when it is non-empty, since a
 `workflow_call` input cannot be asked whether the caller passed it. Two here
 carry a value instead — `database-image`, so that a consumer running the server
@@ -296,22 +303,23 @@ as a **matrix** gives each leg its own, and keeps it distinct from
 
 ## The jobs
 
-| Job                 | What it runs                                                                                                                                                                                                                                                                                                                                                                                                                                            | Status                                                             |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `refusals`          | the three rules this workflow adds rather than delegates: a call asking for an input aimed at the database job, without that job, is refused rather than ignored; `database: postgres` is refused, since a Postgres repo calls dev-config directly; and `probe-timeout` is refused without `probe-command`                                                                                                                                              | shipped                                                            |
-| `static`            | dev-config's `check.yml` with the caller's `database` handed on: the secret scan, the repo contract, the stack denylist, the workflow lint, suppression hygiene, shell scripts, `format:check` / `lint` / `typecheck` / `knip`, the test suite, and — each where the caller asks for it — the compose lint and the mutation lane                                                                                                                        | shipped                                                            |
-| `database`          | the server the consumer pinned, started and answering — [docs/gates/db-server.md](docs/gates/db-server.md) — then the repo's `db:migrate` onto an empty database on it, twice, compared as normalized schema dumps — [docs/gates/db-replay.md](docs/gates/db-replay.md) — and then, against that database, the app booted, the repo's own probe run, and a k6 ramp with the route-coverage floor — [docs/gates/db-serving.md](docs/gates/db-serving.md) | shipped                                                            |
-| upgrade path        | a step of `database` where the caller asks for it: the base ref's migrations replayed into a database of the gate's own, this branch's applied on top, and the schema compared with the fresh replay's — [docs/gates/db-upgrade.md](docs/gates/db-upgrade.md)                                                                                                                                                                                           | shipped                                                            |
-| backfill            | a backfill run twice, and the rows a deployed database already has graded against this branch's contract                                                                                                                                                                                                                                                                                                                                                | planned ([#4](https://github.com/gokayo43/dev-config-db/issues/4)) |
-| DATETIME wall clock | a step of `database`, after the migrations have built the schema: every `DATETIME` column in the database they built carries a reasoned allowlist entry, this family's half of the ambiguous-instant class — [docs/gates/db-datetime.md](docs/gates/db-datetime.md)                                                                                                                                                                                     | shipped                                                            |
-| integration lane    | the repo's DB-touching suite against a real server and Redis, with the junit report read afterwards                                                                                                                                                                                                                                                                                                                                                     | planned ([#6](https://github.com/gokayo43/dev-config-db/issues/6)) |
+| Job or step         | What it runs                                                                                                                                                                                                                                                                                                                                                                                                  | Status                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `refusals`          | on a call that leaves the database job off, the refusals this workflow adds rather than delegates: an input aimed at the database job, `database: postgres`, and a `probe-timeout` with no `probe-command`                                                                                                                                                                                                    | shipped                                                            |
+| `static`            | dev-config's `check.yml` with the caller's `database` handed on: the secret scan, the repo contract, the stack denylist, the workflow lint, suppression hygiene, shell scripts, `format:check` / `lint` / `typecheck` / `knip`, the test suite, and — each where the caller asks for it — the compose lint and the mutation lane                                                                              | shipped                                                            |
+| `database`          | the server the consumer pinned, started and answering — [docs/gates/db-server.md](docs/gates/db-server.md) — then the repo's `db:migrate` onto an empty database on it, twice, compared as normalized schema dumps — [docs/gates/db-replay.md](docs/gates/db-replay.md) — and then, against that database, the app booted and the repo's own probe run — [docs/gates/db-serving.md](docs/gates/db-serving.md) | shipped                                                            |
+| upgrade path        | a step of `database` where the caller asks for it: the base ref's migrations replayed into a database of the gate's own, this branch's applied on top, and the schema compared with the fresh replay's — [docs/gates/db-upgrade.md](docs/gates/db-upgrade.md)                                                                                                                                                 | shipped                                                            |
+| backfill            | a step of `database`: a backfill run twice, and the rows a deployed database already has graded against this branch's contract                                                                                                                                                                                                                                                                                | planned ([#4](https://github.com/gokayo43/dev-config-db/issues/4)) |
+| DATETIME wall clock | a step of `database`, after the migrations have built the schema: every `DATETIME` column in the database they built carries a reasoned allowlist entry, this family's half of the ambiguous-instant class — [docs/gates/db-datetime.md](docs/gates/db-datetime.md)                                                                                                                                           | shipped                                                            |
+| integration lane    | a step of `database`: the repo's DB-touching suite against a real server and Redis, with the junit report read afterwards                                                                                                                                                                                                                                                                                     | planned ([#6](https://github.com/gokayo43/dev-config-db/issues/6)) |
 
 ## Gating this repo
 
 `.github/workflows/ci.yml` calls dev-config's `check.yml` directly rather than
 the workflow beside it: a commit cannot pin its own SHA, so the wrapper would
-gate every review against the dev-config of one commit ago. Both files name one
-dev-config commit, and the suite fails when they stop agreeing.
+gate every review against the dev-config of one commit ago. Both files call
+dev-config's `check.yml` at one commit, and the suite fails when they stop
+agreeing.
 
 ```sh
 bun install
@@ -322,17 +330,12 @@ bun test        # needs Docker: the database gates' suites drive real servers
 The suite starts one container per product per worktree — a MariaDB and a MySQL
 8, since every server-touching case runs against both — and takes them down
 again, so `bun test` needs a Docker daemon it can reach. It also starts a real
-app on a real port, which is what the boot, probe and ramp gates are graded
+app on a real port, which is what the boot and probe gates are graded
 against. It is not sealed the way every other repo's suite is: dev-config's
 test-suite gate runs `bun test` in a network namespace holding nothing but its
 own loopback, and a container's published port is on the runner's.
 `test-network` in `ci.yml` is the reason for that, written where it is read in
 review.
-
-Beside that call, `ci.yml` carries one job of its own: the k6 ramp shipped with
-the serving gate, executed under the k6 that gate pins. Nothing in `bun test`
-may fetch a binary, and "it runs inside k6" is not a reason for nothing to have
-run the file.
 
 ## Pins
 
