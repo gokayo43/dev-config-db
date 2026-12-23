@@ -82,6 +82,19 @@ const MYSQL: Product = {
 
 export const PRODUCTS: readonly Product[] = [DEFAULT, MYSQL];
 
+/**
+ * The server the migrator's suites run against, and the oldest one the migrator
+ * accepts. It is a third server rather than one of the two above, because what
+ * the migrator promises rests on how one MySQL behaves when a statement is cut
+ * off, and no gate here serves a consumer by it.
+ */
+export const OLDEST_MIGRATED: Product = {
+  name: "MySQL-8.0.32",
+  image: "mysql:8.0.32@sha256:f496c25da703053a6e0717f1d52092205775304ea57535cc9fcaa6f35867800b",
+  version: "8.0.32",
+  secondCheck: "thing_chk_2",
+};
+
 /** What the containers answer to, which is a dummy for servers that live for one suite run. */
 const PASSWORD = "db-gate";
 
@@ -96,7 +109,7 @@ function beside(url: string, database: string): string {
 }
 
 /**
- * One container per product per worktree, named after both.
+ * One container per server per worktree, named after both.
  *
  * Named rather than random for the reason the gates in this house derive a
  * scratch database's name: a run killed outright leaves the container behind,
@@ -177,7 +190,7 @@ export async function stop(): Promise<void> {
   const asked = [...up.keys()];
   up.clear();
   for (const name of asked) {
-    const product = PRODUCTS.find((each) => each.name === name);
+    const product = [...PRODUCTS, OLDEST_MIGRATED].find((each) => each.name === name);
     if (product === undefined) continue;
     await removeContainer(containerFor(product));
   }

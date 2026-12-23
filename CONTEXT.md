@@ -87,3 +87,24 @@ server product.
 gates itself with and installs, written with the release tag as a trailing
 comment where a workflow carries it. The pin is the contract; the tag is the
 label. Nothing here is reached by a tag or a branch.
+
+**The migrator** is what `dev-config-db/migrator` exports: the runner of a
+program's own migration files on MySQL 8, with its `status`, its `recorded` and
+its `check`. No gate here uses it, and "a journalled migrator" elsewhere on this page is
+somebody else's. `docs/migrator.md` is its page.
+
+**A unit** is what the migrator runs and records as one: a statement, or a whole
+`LOCK TABLES` block.
+
+**The record** is the table `migration_statement`, which the migrator makes in
+the database it works on. It has a line for each unit, for each finished file
+and for the taking over of an earlier way of working.
+
+**Cut off** is said of a unit whose runner or connection died while it ran. A
+statement MySQL refused is not cut off.
+
+**To settle** a unit that was cut off is to decide whether it happened, did not
+happen, or cannot be told. Only the last one needs a person.
+
+**An unchecked file** is a migration file from before its program had `check`.
+The migrator runs it and trusts less in it.

@@ -16,7 +16,9 @@ preload = ["./node_modules/@gokayo43/dev-config/to-match-object.ts", "./tests/pr
 
 # A floor, not a target, applied by the `--coverage` CI passes and by nothing
 # local — dev-config's docs/gates/test-suite.md. It grades the gate modules under
-# .github/actions that the suite drives; the line below keeps the suite itself
-# out of its own denominator.
+# .github/actions and the migrator, which the suite drives. The last two lines
+# keep the suite itself and the built copy of the migrator out of the
+# denominator.
 coverageThreshold = { lines = 0.75, functions = 0.75 }
 coverageSkipTestFiles = true
+coveragePathIgnorePatterns = ["dist/**"]

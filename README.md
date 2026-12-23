@@ -1,9 +1,16 @@
 # dev-config-db
 
 The MySQL-family extension of
-[`@gokayo43/dev-config`](https://github.com/gokayo43/dev-config). One reusable
-workflow: a consuming repo calls it instead of dev-config's `check.yml` and gets
-that gate unchanged, plus the database job a MariaDB or MySQL 8 repo needs.
+[`@gokayo43/dev-config`](https://github.com/gokayo43/dev-config). It gives two
+things:
+
+- **One reusable workflow.** A consuming repo calls it instead of dev-config's
+  `check.yml` and gets that gate unchanged, plus the database job a MariaDB or
+  MySQL 8 repo needs.
+- **[The migrator](docs/migrator.md)**, for a program on MySQL 8. It runs the
+  program's migration files, knows after a crash which statement happened, and
+  goes on by itself where it can prove that. It is imported as
+  `dev-config-db/migrator`, and no gate here uses it.
 
 The static half is a call into dev-config, pinned by commit SHA, so a gate lands
 here when the pin moves and never because a fork drifted. The one exception is
@@ -25,8 +32,12 @@ consumers run two: `nfp-elysia` is MariaDB 11.4 and `wmstcs` is MySQL 8.0.32. A
 consumer says which by pinning `database-image`; nothing here infers a product
 from a reference, and every gate that meets a difference asks the image or the
 server rather than guessing. Both are certified by this repo's own suite, which
-runs every server-touching case against a real MariaDB and a real MySQL 8 in one
-run.
+runs every server-touching case of a gate against a real MariaDB and a real
+MySQL 8 in one run.
+
+The migrator serves MySQL alone, from 8.0.32 on, and refuses MariaDB. What it
+says about a statement that was cut off rests on how MySQL's own InnoDB keeps
+table definitions, and its suite runs against a real MySQL 8.0.32.
 
 ## Where it runs
 
@@ -344,14 +355,15 @@ agreeing.
 ```sh
 bun install
 bun run check   # format:check + lint + typecheck + knip
-bun test        # needs Docker: the database gates' suites drive real servers
+bun run build   # after a change under migrator/: writes dist/, which is committed
+bun test        # needs Docker: the suites drive real servers
 ```
 
-The suite starts one container per product per worktree — a MariaDB and a MySQL
-8, since every server-touching case runs against both — and takes them down
-again, so `bun test` needs a Docker daemon it can reach. It also starts a real
-app on a real port, which is what the boot and probe gates are graded
-against. It is not sealed the way every other repo's suite is: dev-config's
+The suite starts three containers per worktree and takes them down again: a
+MariaDB and a MySQL 8, since every server-touching case of a gate runs against
+both, and the MySQL 8.0.32 the migrator's cases run against. So `bun test` needs
+a Docker daemon it can reach. It also starts a real app on a real port, which is
+what the boot and probe gates are graded against. It is not sealed the way every other repo's suite is: dev-config's
 test-suite gate runs `bun test` in a network namespace holding nothing but its
 own loopback, and a container's published port is on the runner's.
 `test-network` in `ci.yml` is the reason for that, written where it is read in

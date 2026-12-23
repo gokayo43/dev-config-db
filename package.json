@@ -2,14 +2,24 @@
   "name": "dev-config-db",
   "version": "0.1.0",
   "private": true,
-  "description": "The MySQL-family extension of @gokayo43/dev-config: one reusable workflow, for the two legacy repos whose database is MariaDB or MySQL 8.",
+  "description": "The MySQL-family extension of @gokayo43/dev-config: one reusable workflow for the two legacy repos whose database is MariaDB or MySQL 8, and a migration runner for MySQL 8.",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/gokayo43/dev-config-db.git"
   },
+  "files": [
+    "dist"
+  ],
   "type": "module",
+  "exports": {
+    "./migrator": {
+      "types": "./dist/migrator.d.ts",
+      "default": "./dist/migrator.js"
+    }
+  },
   "scripts": {
+    "build": "tsdown",
     "format": "bun-tools fmt",
     "format:check": "bun-tools fmt --check",
     "lint": "bun-tools lint --report-unused-disable-directives-severity=error",
@@ -23,9 +33,15 @@
     "@gokayo43/dev-config": "github:gokayo43/dev-config#fda2f53b0eeeabf9b98be4d471caaf6d9612df44",
     "@types/bun": "1.4.2",
     "drizzle-orm": "0.45.2",
+    "fast-check": "4.10.2",
     "knip": "6.38.0",
     "lefthook": "2.1.12",
-    "mysql2": "3.25.0"
+    "mysql2": "3.25.0",
+    "tsdown": "0.23.7",
+    "typescript": "7.0.2"
+  },
+  "peerDependencies": {
+    "mysql2": ">=3.22.2 <4"
   },
   "packageManager": "bun@1.4.4",
   "lifecycle": "dev"
