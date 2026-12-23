@@ -220,8 +220,8 @@ That statement is the first one that changed, and every one before it stays as i
 landed.
 [When MySQL refuses a statement](../migrator.md#when-mysql-refuses-a-statement)
 is the whole rule, and what each deployed database makes of such a file. The gate
-knows that a program has this migrator by the table `migration_statement` in the
-database it replayed the base ref into.
+knows which files this migrator ran by their names in `migration_statement`, in
+the database it replayed the base ref into.
 
 The repair has to end in the schema the file made as it landed, since a database
 that had finished the file is not given the new text. So it leaves the same
