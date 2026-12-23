@@ -12,7 +12,12 @@ import { git } from "./repo.ts";
  * it did and never reads its file again, so any change to it is a change only
  * a fresh database gets. The schema comparison in `upgrade.ts` meets a change
  * that reaches the schema. It cannot meet one that moves rows alone, so the
- * files and their journal entries are compared here, before the replay.
+ * files and their journal entries are compared here.
+ *
+ * A migrator that goes on in the middle of a file does read a landed file
+ * again, on a database that refused one of its statements. Which change to a
+ * file such a migrator can take is its own to say, so the caller hands that
+ * question in and this module knows no migrator.
  *
  * Its own module because `base-lineage.ts` is a copy of dev-config's and the
  * original has no such check. Nothing here is about MySQL, so it belongs there
@@ -87,15 +92,33 @@ function unreadable(path: string, whose: string): string {
 }
 
 /** A lineage the base ref carried, as its journal reads there and on this branch. */
-interface Journals {
-  readonly dir: string;
+export interface Landed extends BaseLineage {
   readonly base: readonly Entry[];
   readonly branch: readonly Entry[];
 }
 
+/** What each lineage's journal names on both sides, or a problem for each one that cannot be read. */
+export async function landedMigrations(
+  root: string,
+  rev: string,
+  lineages: readonly BaseLineage[],
+): Promise<{ landed: Landed[]; problems: string[] }> {
+  const problems: string[] = [];
+  const landed: Landed[] = [];
+  for (const { dir, files } of lineages) {
+    const path = `${dir}/${JOURNAL_FILE}`;
+    const base = entriesOf(files.find((file) => file.path === JOURNAL_FILE)?.text ?? "");
+    const branch = entriesOf(await Bun.file(join(root, path)).text());
+    if (base === undefined) problems.push(unreadable(path, rev.slice(0, 7)));
+    if (branch === undefined) problems.push(unreadable(path, "this branch"));
+    if (base !== undefined && branch !== undefined) landed.push({ dir, files, base, branch });
+  }
+  return { landed, problems };
+}
+
 /** What this branch did to the migrations the base ref has in one lineage, each by name. */
 function rewrittenIn(
-  { dir, base, branch }: Journals,
+  { dir, base, branch }: Landed,
   changed: ReadonlyMap<string, "changed" | "gone">,
 ): string[] {
   const now = new Map(branch.map(({ tag, when }) => [tag, when]));
@@ -120,41 +143,64 @@ function rewrittenIn(
   return faults;
 }
 
+/** Why a landed file may not change from `was` to `now`, or nothing where it may. */
+export type Refusal = (name: string, was: string, now: string) => string | null;
+
+/** What `refusal` says of each landed file that is there with another text, by its path. */
+async function answersOf(
+  root: string,
+  { dir, files, base }: Landed,
+  changed: ReadonlyMap<string, "changed" | "gone">,
+  refusal: Refusal,
+): Promise<ReadonlyMap<string, string | null>> {
+  const answers = new Map<string, string | null>();
+  for (const { tag } of base) {
+    const name = `${tag}.sql`;
+    const path = `${dir}/${name}`;
+    if (changed.get(path) !== "changed") continue;
+    const was = files.find((file) => file.path === name)?.text;
+    // A journal can name a file the base ref did not have, and then there is no text to compare.
+    if (was === undefined) continue;
+    answers.set(path, refusal(name, was, await Bun.file(join(root, path)).text()));
+  }
+  return answers;
+}
+
 /**
- * The clocks each lineage's journal names at the base ref, or the problems: one
- * per journal that cannot be read, and one per lineage whose migrations this
- * branch rewrote, naming each of them.
+ * The problems, one per lineage whose migrations this branch rewrote, naming
+ * each of them, and one per changed file that `refusal` answers about. Without
+ * a `refusal` no file may change. `changed` is the files it let through.
  */
 export async function appliedMigrations(
   root: string,
   rev: string,
-  lineages: readonly BaseLineage[],
-): Promise<{ named: { dir: string; clocks: number[] }[]; problems: string[] }> {
+  landed: readonly Landed[],
+  refusal?: Refusal,
+): Promise<{ changed: string[]; problems: string[] }> {
   const from = rev.slice(0, 7);
   const problems: string[] = [];
-  const journals: Journals[] = [];
-  for (const { dir, files } of lineages) {
-    const path = `${dir}/${JOURNAL_FILE}`;
-    const base = entriesOf(files.find((file) => file.path === JOURNAL_FILE)?.text ?? "");
-    const branch = entriesOf(await Bun.file(join(root, path)).text());
-    if (base === undefined) problems.push(unreadable(path, from));
-    if (branch === undefined) problems.push(unreadable(path, "this branch"));
-    if (base !== undefined && branch !== undefined) journals.push({ dir, base, branch });
-  }
-
+  const through: string[] = [];
   const changed = await changedSince(
     root,
     rev,
-    lineages.map(({ dir }) => dir),
+    landed.map(({ dir }) => dir),
   );
-  for (const lineage of journals) {
-    const faults = rewrittenIn(lineage, changed);
+  for (const lineage of landed) {
+    const answers: ReadonlyMap<string, string | null> =
+      refusal === undefined ? new Map() : await answersOf(root, lineage, changed, refusal);
+    for (const [path, why] of answers) {
+      if (why === null) through.push(path);
+      else problems.push(`this branch changes ${path}, which ${from} already has. ${why}`);
+    }
+    const faults = rewrittenIn(
+      lineage,
+      new Map([...changed].filter(([path]) => !answers.has(path))),
+    );
     if (faults.length > 0) {
       problems.push(
         `this branch rewrites migrations ${from} already has in ${lineage.dir}: ${faults.join("; ")}. A database that has run a migration never runs it again, so the change reaches fresh databases alone. Put each back as ${from} has it, comments included, and make the change in a new migration.`,
       );
     }
   }
-  const named = journals.map(({ dir, base }) => ({ dir, clocks: base.map(({ when }) => when) }));
-  return { named, problems };
+  return { changed: through, problems };
 }

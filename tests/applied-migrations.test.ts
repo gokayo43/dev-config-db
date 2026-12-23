@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 
-import { appliedMigrations } from "../.github/actions/db-upgrade/applied-migrations.ts";
+import {
+  appliedMigrations,
+  landedMigrations,
+  type Refusal,
+} from "../.github/actions/db-upgrade/applied-migrations.ts";
 import { baseLineages } from "../.github/actions/db-upgrade/base-lineage.ts";
 
 import { lineage, type Migration } from "./lineage.ts";
@@ -37,15 +41,25 @@ const LATER: Migration = {
 
 const BASE = lineage("drizzle", THING, FILLED);
 
-/** What the check says of a branch that turns `base` into `branch`. */
-async function problemsOf(base: Tree, branch: Tree, project = "."): Promise<readonly string[]> {
-  const repo = await committed(base, { ...branch, "README.md": "the branch\n" });
-  const root = join(repo.root, project);
-  const rev = await headOf(repo.root, "HEAD^");
+/** What the check says of the checkout at `root`, with `refusal` for a migrator that can take some changes. */
+async function answerAt(root: string, rev: string, refusal?: Refusal) {
   const { lineages, problems } = await baseLineages(root, rev);
   expect(problems).toEqual([]);
   expect(lineages).toHaveLength(1);
-  return (await appliedMigrations(root, rev, lineages)).problems;
+  const { landed, problems: unreadable } = await landedMigrations(root, rev, lineages);
+  if (unreadable.length > 0) return { changed: [], problems: unreadable };
+  return await appliedMigrations(root, rev, landed, refusal);
+}
+
+/** What it says of a branch that turns `base` into `branch`. */
+async function answerOf(base: Tree, branch: Tree, refusal?: Refusal) {
+  const repo = await committed(base, { ...branch, "README.md": "the branch\n" });
+  return await answerAt(repo.root, await headOf(repo.root, "HEAD^"), refusal);
+}
+
+async function problemsOf(base: Tree, branch: Tree, project = "."): Promise<readonly string[]> {
+  const repo = await committed(base, { ...branch, "README.md": "the branch\n" });
+  return (await answerAt(join(repo.root, project), await headOf(repo.root, "HEAD^"))).problems;
 }
 
 /** Each names the wrong check that lets it by. */
@@ -107,6 +121,42 @@ for (const { what, branch, says } of REWRITES) {
   });
 }
 
+/** One that asks the migrator about the whole lineage and stops there where it answers nothing. */
+for (const { what, branch, says } of REWRITES.filter(
+  (each) => !String(each.says).includes("changed"),
+)) {
+  test(`${what} is refused with a migrator that can take any other text`, async () => {
+    const { problems } = await answerOf(BASE, branch, () => null);
+
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain(`already has in drizzle: ${says.join("; ")}. A database`);
+  });
+}
+
+test("a changed file is the migrator's own to judge, by its text then and now", async () => {
+  const asked: string[][] = [];
+  const branch = lineage(
+    "drizzle",
+    { ...THING, sql: "SELECT 1;\n" },
+    { ...FILLED, sql: "SELECT 2;\n" },
+    LATER,
+  );
+
+  const answer = await answerOf(BASE, branch, (name, was, now) => {
+    asked.push([name, was, now]);
+    return name === "0000_thing.sql" ? "Put it back." : null;
+  });
+
+  expect(asked).toEqual([
+    ["0000_thing.sql", THING.sql, "SELECT 1;\n"],
+    ["0001_filled.sql", FILLED.sql, "SELECT 2;\n"],
+  ]);
+  expect(answer.changed).toEqual(["drizzle/0001_filled.sql"]);
+  expect(answer.problems).toHaveLength(1);
+  expect(answer.problems[0]).toContain("this branch changes drizzle/0000_thing.sql, which");
+  expect(answer.problems[0]).toEndWith("already has. Put it back.");
+});
+
 /** A run that stopped at the first would cost its author a run per migration. */
 test("every rewritten migration is named in one run", async () => {
   const problems = await problemsOf(
@@ -145,10 +195,9 @@ test("a rewrite in a folder whose name git would read as a pattern is refused", 
 test("a rewrite the checkout has and no commit does is refused", async () => {
   const repo = await committed(BASE, { ...BASE, "README.md": "the branch\n" });
   const rev = await headOf(repo.root, "HEAD^");
-  const { lineages } = await baseLineages(repo.root, rev);
   await Bun.write(join(repo.root, "drizzle/0001_filled.sql"), "SELECT 1;\n");
 
-  const { problems } = await appliedMigrations(repo.root, rev, lineages);
+  const { problems } = await answerAt(repo.root, rev);
 
   expect(problems).toHaveLength(1);
   expect(problems[0]).toContain("0001_filled.sql is changed");

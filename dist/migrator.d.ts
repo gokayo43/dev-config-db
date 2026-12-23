@@ -270,6 +270,13 @@ interface StatusOptions {
   readonly files: readonly MigrationFile[];
   readonly earlier: Earlier;
 }
+/**
+ * Why `now` may not take the place of `was`, the same file as it landed, or
+ * nothing where it may. A database that was refused the statement the first
+ * line names has run the ones before it, and the runner compares each of those
+ * with the file, so they stay as they are.
+ */
+export declare function repairRefused(name: string, was: string, now: string): string | null;
 /** Runs what the files still owe the database, and goes on where an earlier run died. */
 export declare function migrate(options: MigrateOptions): Promise<Outcome>;
 /** Where the database stands. Reads only, and waits for no runner. */

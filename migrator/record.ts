@@ -12,7 +12,7 @@ import type { Before } from "./settle.ts";
 export const RECORD = "migration_statement";
 
 /** The name in the row that says the answer about an earlier way of working has been taken over. */
-const TAKEN_OVER = "";
+export const TAKEN_OVER = "";
 
 /**
  * The times are instants, so they are TIMESTAMP and mean the same whatever zone

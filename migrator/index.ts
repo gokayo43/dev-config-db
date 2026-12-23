@@ -11,6 +11,7 @@ export { migrationFile } from "./file.ts";
 export type { MigrationFile } from "./file.ts";
 export type { AfterEach, CheckOptions, CheckReport, Remark } from "./check.ts";
 export type { MigrateOptions } from "./migrate.ts";
+export { repairRefused } from "./repaired.ts";
 export type { Busy, Event, Holder, NeedsPerson, Outcome, Place, Refused } from "./outcome.ts";
 export type { Earlier } from "./run.ts";
 export type { Recorded, RecordedOptions, Status, StatusOptions } from "./status.ts";

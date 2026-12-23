@@ -1145,8 +1145,6 @@ var Patience = class {
 // migrator/record.ts
 /** The runner's own table, in the database it changes. */
 const RECORD = "migration_statement";
-/** The name in the row that says the answer about an earlier way of working has been taken over. */
-const TAKEN_OVER = "";
 /**
 * The times are instants, so they are TIMESTAMP and mean the same whatever zone
 * a file sets. `file` keeps capitals, accents and spaces at the end apart.
@@ -1193,8 +1191,8 @@ async function rowsOf(db) {
 		});
 	}
 	return {
-		hasTakenOver: byFile.has(TAKEN_OVER),
-		files: [...byFile.keys()].filter((file) => file !== TAKEN_OVER),
+		hasTakenOver: byFile.has(""),
+		files: [...byFile.keys()].filter((file) => file !== ""),
 		of: (file) => byFile.get(file) ?? []
 	};
 }
@@ -1253,7 +1251,7 @@ var Record = class {
 	}
 	/** The files an earlier way of working had finished, and that it has been asked, all or nothing. */
 	async takeOver(finished) {
-		const files = [.../* @__PURE__ */ new Set([...finished, TAKEN_OVER])];
+		const files = [.../* @__PURE__ */ new Set([...finished, ""])];
 		await this.#db.run("START TRANSACTION");
 		await this.#write(doneRows(files.length), files.flatMap((file) => [file, 0]));
 	}
@@ -1274,6 +1272,70 @@ const byHand = {
 	didNotHappen: (file, number) => `DELETE FROM \`${RECORD}\` WHERE \`file\` = ${quoted(file)} AND \`number\` = ${number};`,
 	done: (file) => `INSERT INTO \`${RECORD}\` (\`file\`, \`number\`, \`hash\`, \`attempts\`, \`started\`, \`finished\`) VALUES (${quoted(file)}, 0, '', 1, ${NOW}, ${NOW});`
 };
+// migrator/repaired.ts
+/** The first line of a landed file that changed because a database refused statement `number`. */
+function repairLine(number) {
+	return `-- changed from statement ${number}: <why>`;
+}
+const REPAIR_LINE = /^-- changed from statement ([1-9]\d*):\s*\S/u;
+function firstLineOf(sql) {
+	return (sql.split("\n", 1)[0] ?? "").replace(/^\uFEFF/u, "").trimEnd();
+}
+/** The file, or why it cannot be read. */
+function readFrom(name, sql) {
+	try {
+		return migrationFile(name, sql);
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+}
+function firstChange(landed, stands) {
+	const at = (landed.units.length > stands.units.length ? landed : stands).units.findIndex((_unit, index) => landed.units[index]?.text !== stands.units[index]?.text);
+	const was = landed.units[at];
+	const is = stands.units[at];
+	if (is !== void 0) {
+		const how = was === void 0 ? "is new" : "is not as it landed";
+		return {
+			number: is.number,
+			said: `statement ${is.number} (line ${is.line}) ${how}`
+		};
+	}
+	if (was === void 0) return null;
+	return {
+		number: was.number,
+		said: `statement ${was.number} (line ${was.line} as it landed) is gone`
+	};
+}
+/** No first line speaks for the change. `hasLanded` where there is one, from an earlier change. */
+function unsaid(name, { statements }, change, hasLanded) {
+	if (change === null) return `No statement of ${name} changed, and something around them did. Put the file back as it landed, comments and white space included.`;
+	const { number, said } = change;
+	if (number > statements) return `In ${name} ${said}, after everything that landed. Put the file back as it landed, and write that statement in a new migration.`;
+	return `In ${name} ${said}, and the first line of the file ${hasLanded ? "is the one it landed with, which is about an earlier change" : "does not say from which statement on it changed"}. Put the file back as it landed, comments included, and make the change in a new migration. Only where a database refused statement ${number} does the change belong in this file. Then its first line is \`${repairLine(number)}\`, with the reason in the place of <why>.`;
+}
+/**
+* Why `now` may not take the place of `was`, the same file as it landed, or
+* nothing where it may. A database that was refused the statement the first
+* line names has run the ones before it, and the runner compares each of those
+* with the file, so they stay as they are.
+*/
+function repairRefused(name, was, now) {
+	const landed = readFrom(name, was);
+	if (typeof landed === "string") return `As it landed, ${landed}. So nobody can tell which of its statements are still the same, and no first line lets it change. Put the file back as it landed.`;
+	const stands = readFrom(name, now);
+	if (typeof stands === "string") return `${stands}. Mend that first, since the statements of the file are compared with those that landed.`;
+	const first = firstLineOf(now);
+	const said = REPAIR_LINE.exec(first)?.[1];
+	const change = firstChange(landed, stands);
+	if (said === void 0 || first === firstLineOf(was)) return unsaid(name, landed, change, said !== void 0);
+	const from = Number(said);
+	const says = `The first line of ${name} says that it changed from statement ${said} on`;
+	if (from > landed.statements) return `${says}, and statement ${landed.statements} is its last one as it landed. Name the statement that the database refused. A statement after the last one goes into a new migration.`;
+	const holding = landed.units.findLast(({ number }) => number <= from);
+	if (holding !== void 0 && holding.number < from) return `${says}. That one is inside the LOCK TABLES block that starts at statement ${holding.number} (line ${holding.line} as it landed), and a block runs as one. Write \`${repairLine(holding.number)}\`.`;
+	if (change !== null && change.number < from) return `${says}, and ${change.said}. A database that was refused statement ${said} has run the ones before it and never runs them again. Put statement ${change.number} back as it landed. Where that is the one the database refused, the first line is \`${repairLine(change.number)}\`.`;
+	return null;
+}
 // migrator/person.ts
 /** Every text a person reads when a run ends before it is done. */
 const LONGEST_EXCERPT = 200;
@@ -1338,7 +1400,7 @@ function statementGone(file, statement) {
 	return asking(file, statement, `A runner died during statement ${statement} of ${file.name}, and the file no longer has that statement in that place. Nobody knows whether it happened. Put the statement back in the file as it was and start the runner again, which then finds out by itself. If you know that it did not happen, you can leave it out of the file and run:\n${byHand.didNotHappen(file.name, statement)}\nThen start the runner again.`);
 }
 function textChanged(file, statement) {
-	return asking(file, statement, `Statement ${statement} of ${file.name} has run on this database with another text than the file has now. Put the statements that have run back in the file as they were. What has to change after they ran goes into a new file. Nothing has to be run on the database.`);
+	return asking(file, statement, `Statement ${statement} of ${file.name} has run on this database with another text than the file has now. There are two ways on.\nIf the file was changed because another database refused that statement, leave the file as it is, since putting it back stops the other one. Finish the file here by hand, so that this database is what the file makes now, and run:\n${byHand.done(file.name)}\nIf it was changed for any other reason, put the statements that have run back in the file as they were. What has to change after they ran goes into a new file, and nothing has to be run on the database.\nThen start the runner again.`);
 }
 function earlierUnfinished(unfinished) {
 	const [file = "", ...more] = unfinished;
@@ -1371,7 +1433,7 @@ function unrecorded(file, unit, holders) {
 	return `Other sessions kept ${RECORD} busy, so it could not be recorded that this has happened: ${statementOf(file, unit)}\n${whoHolds(holders)} End those sessions or wait until they are done, and run:\n${byHand.happened(file.name, unit)}\nThen start the runner again.`;
 }
 function refusedBy(file, unit, message) {
-	return `MySQL refused ${statementOf(file, unit)}\nMySQL said: ${message}\n${unitLeft(unit)} Change the statement in this file, or the data it stumbles over. ${nextRun(file, unit)}`;
+	return `MySQL refused ${statementOf(file, unit)}\nMySQL said: ${message}\n${unitLeft(unit)} Change the statement in this file, or the data it stumbles over. If you change a statement in a file that has landed, the file says so in its first line, with the reason in the place of <why>:\n${repairLine(unit.number)}\n${nextRun(file, unit)}`;
 }
 // migrator/definition.ts
 function partsOf(createTable) {
@@ -2291,4 +2353,4 @@ async function recorded(options) {
 async function check(options) {
 	return await checkOf(options, PACE);
 }
-export { check, migrate, migrationFile, recorded, status };
+export { check, migrate, migrationFile, recorded, repairRefused, status };

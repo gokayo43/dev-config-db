@@ -3,6 +3,7 @@ import type { Holder, NeedsPerson } from "./outcome.ts";
 import { lostFor } from "./owed.ts";
 import type { Lost } from "./owed.ts";
 import { byHand, RECORD } from "./record.ts";
+import { repairLine } from "./repaired.ts";
 
 /** Every text a person reads when a run ends before it is done. */
 
@@ -119,7 +120,7 @@ export function textChanged(file: MigrationFile, statement: number): NeedsPerson
   return asking(
     file,
     statement,
-    `Statement ${statement} of ${file.name} has run on this database with another text than the file has now. Put the statements that have run back in the file as they were. What has to change after they ran goes into a new file. Nothing has to be run on the database.`,
+    `Statement ${statement} of ${file.name} has run on this database with another text than the file has now. There are two ways on.\nIf the file was changed because another database refused that statement, leave the file as it is, since putting it back stops the other one. Finish the file here by hand, so that this database is what the file makes now, and run:\n${byHand.done(file.name)}\nIf it was changed for any other reason, put the statements that have run back in the file as they were. What has to change after they ran goes into a new file, and nothing has to be run on the database.\nThen start the runner again.`,
   );
 }
 
@@ -179,5 +180,5 @@ export function unrecorded(
 }
 
 export function refusedBy(file: MigrationFile, unit: Unit, message: string): string {
-  return `MySQL refused ${statementOf(file, unit)}\nMySQL said: ${message}\n${unitLeft(unit)} Change the statement in this file, or the data it stumbles over. ${nextRun(file, unit)}`;
+  return `MySQL refused ${statementOf(file, unit)}\nMySQL said: ${message}\n${unitLeft(unit)} Change the statement in this file, or the data it stumbles over. If you change a statement in a file that has landed, the file says so in its first line, with the reason in the place of <why>:\n${repairLine(unit.number)}\n${nextRun(file, unit)}`;
 }
