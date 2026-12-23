@@ -1,5 +1,4 @@
-import { WHOLE_FILE } from "../../../migrator/owed.ts";
-import { RECORD, TAKEN_OVER } from "../../../migrator/record.ts";
+import { recordedIn, RECORD } from "../../../migrator/record.ts";
 import { databaseIn, JOURNAL, rowsFrom, textIn } from "../db-replay/database.ts";
 
 import type { Landed } from "./applied-migrations.ts";
@@ -50,13 +49,24 @@ async function clocksIn(url: string): Promise<ReadonlySet<number>> {
 }
 
 async function filesIn(url: string): Promise<ReadonlySet<string>> {
-  const rows = await rowsFrom(
-    url,
-    `select \`file\` as name from \`${RECORD}\` where \`number\` = ${WHOLE_FILE}`,
-    [],
-  );
-  const names = rows.map((row) => textIn(row, "name", `a row of ${RECORD}`));
-  return new Set(names.filter((name) => name !== TAKEN_OVER));
+  const { finished } = await recordedIn({ rows: async (sql) => await rowsFrom(url, sql, []) });
+  return new Set(finished);
+}
+
+type Migration = Landed["base"][number];
+
+const isInJournal = ({ clocks }: Ran, { when }: Migration): boolean => clocks?.has(when) === true;
+
+const isOnRecord = ({ files }: Ran, { tag }: Migration): boolean =>
+  files?.has(tag) === true || files?.has(`${tag}.sql`) === true;
+
+/**
+ * Whether this repo's migrator is what ran a migration. The record knows files
+ * by their names alone, and a lineage of drizzle's can have a file of the same
+ * name, which its clock in the journal tells apart.
+ */
+export function isRunHere(ran: Ran, migration: Migration): boolean {
+  return isOnRecord(ran, migration) && !isInJournal(ran, migration);
 }
 
 /**
@@ -67,15 +77,13 @@ async function filesIn(url: string): Promise<ReadonlySet<string>> {
 export function notRun(
   from: string,
   landed: readonly Pick<Landed, "dir" | "base">[],
-  { clocks, files }: Ran,
+  ran: Ran,
 ): string[] {
+  const { clocks, files } = ran;
   if (clocks === undefined && files === undefined) return [];
   return landed.flatMap(({ dir, base }) => {
     const missing = base
-      .filter(({ tag, when }) => {
-        const isOnRecord = files?.has(tag) === true || files?.has(`${tag}.sql`) === true;
-        return !isOnRecord && clocks?.has(when) !== true;
-      })
+      .filter((migration) => !isOnRecord(ran, migration) && !isInJournal(ran, migration))
       .map(({ tag }) => tag);
     if (missing.length === 0) return [];
     const keeps = `A database deployed from ${from} keeps everything that lineage built, so a schema comparison that skipped it on both sides would compare equal and say nothing.`;

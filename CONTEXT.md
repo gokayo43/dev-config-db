@@ -99,7 +99,8 @@ its `check`. The upgrade gate reads its record and asks its rule about a repair.
 
 **The record** is the table `migration_statement`, which the migrator makes in
 the database it works on. It has a line for each unit, for each finished file
-and for the taking over of an earlier way of working.
+and for the taking over of an earlier way of working. Like the journal it is
+bookkeeping, and no gate counts it as schema.
 
 **Cut off** is said of a unit whose runner or connection died while it ran. A
 statement MySQL refused is not cut off.
@@ -108,7 +109,8 @@ statement MySQL refused is not cut off.
 happen, or cannot be told. Only the last one needs a person.
 
 **A repair** is a change to a migration file that has landed, from the statement
-a database refused and on. Its first line names that statement and says why.
+a database refused and on. That statement is the first one that changed, and the
+file's first line names it and says why.
 
 **An unchecked file** is a migration file from before its program had `check`.
 The migrator runs it and trusts less in it.

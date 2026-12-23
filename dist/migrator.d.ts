@@ -272,9 +272,11 @@ interface StatusOptions {
 }
 /**
  * Why `now` may not take the place of `was`, the same file as it landed, or
- * nothing where it may. A database that was refused the statement the first
- * line names has run the ones before it, and the runner compares each of those
- * with the file, so they stay as they are.
+ * nothing where it may. A database that was refused a statement meets that one
+ * again, so the statement the first line names has to be the first that changed.
+ * The ones before it have run there. The runner compares those with the file,
+ * and the `SET` lines among them it runs again, because they set the session
+ * the later ones run in.
  */
 export declare function repairRefused(name: string, was: string, now: string): string | null;
 /** Runs what the files still owe the database, and goes on where an earlier run died. */

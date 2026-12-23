@@ -60,39 +60,69 @@ const isSame = (one: Statements, other: Statements): boolean =>
 const isKept = (before: Statements, now: Statements): boolean =>
   isSame(before, now.slice(0, before.length));
 
-test("a repair passes exactly where every statement before the one it names is as it landed", () => {
+/** The first line names the statement behind `before`, which is the first of `landed`, and past the end without one. */
+const isRepair = (before: Statements, landed: Statements, now: Statements): boolean =>
+  isKept(before, now) && landed.length > 0 && landed[0] !== now[before.length];
+
+test("a repair passes exactly where every statement before the one it names is as it landed, and that one is not", () => {
   check(
     property(
       array(statement, { maxLength: 5 }),
       record({ how: constantFrom(...HOWS), at: nat(4), other: statement }),
-      array(statement, { minLength: 1, maxLength: 3 }),
+      array(statement, { maxLength: 3 }),
       array(statement, { maxLength: 4 }),
-      (before, edit, refused, repaired) => {
+      (before, edit, landed, repaired) => {
         const now = [...edited(before, edit), ...repaired];
         const said = repairRefused(
           "1.sql",
-          [...before, ...refused].join(";\n"),
+          [...before, ...landed].join(";\n"),
           [
             `-- changed from statement ${before.length + 1}: rows have no b\n`,
             now.join(";\n"),
           ].join(""),
         );
-        expect({ now, passes: said === null }).toEqual({ now, passes: isKept(before, now) });
+        expect({ now, passes: said === null }).toEqual({
+          now,
+          passes: isRepair(before, landed, now),
+        });
       },
     ),
     {
       numRuns: 500,
       reach: {
-        enters: (before, edit, _refused, repaired) => {
-          const now = edited(before, edit);
-          if (isKept(before, [...now, ...repaired])) return ["everything kept"];
+        enters: (before, edit, landed, repaired) => {
+          const now = [...edited(before, edit), ...repaired];
+          if (isRepair(before, landed, now)) {
+            return [now.length > before.length ? "a repair" : "the named statement gone"];
+          }
+          if (isKept(before, now)) {
+            return [landed.length === 0 ? "a number past the end" : "the named statement kept"];
+          }
           const changesSession = before.some(
             (each, index) => each.startsWith("SET") && now[index] !== each,
           );
           return [edit.how, ...(changesSession ? ["a changed SET line"] : [])];
         },
         cases: {
-          "everything kept": [[POOL[2]], { how: "nothing", at: 0, other: POOL[3] }, [POOL[3]], []],
+          "a repair": [[POOL[2]], { how: "nothing", at: 0, other: POOL[3] }, [POOL[3]], [POOL[4]]],
+          "the named statement gone": [
+            [POOL[2]],
+            { how: "nothing", at: 0, other: POOL[3] },
+            [POOL[3]],
+            [],
+          ],
+          "the named statement kept": [
+            [POOL[2]],
+            { how: "nothing", at: 0, other: POOL[3] },
+            [POOL[3]],
+            [POOL[3], POOL[4]],
+          ],
+          "a number past the end": [
+            [POOL[2]],
+            { how: "nothing", at: 0, other: POOL[3] },
+            [],
+            [POOL[3]],
+          ],
           "a changed SET line": [
             [POOL[0], POOL[2]],
             { how: "other text", at: 0, other: POOL[1] },
@@ -165,6 +195,12 @@ const CHANGES: readonly (readonly [
   ],
   ["the line further down", WAS, `-- a\n${SAYS}${MENDED}`, "statement 3 (line 5)", "does not say"],
   ["no reason", WAS, `-- changed from statement 3: \n${MENDED}`, "does not say", "<why>"],
+  [
+    "the placeholder of the printed line",
+    WAS,
+    `-- changed from statement 3: <why>\n${MENDED}`,
+    "does not say from which statement on it changed and why",
+  ],
   ["no number", WAS, `-- changed from statement 0: x\n${MENDED}`, "does not say"],
   [
     "the line of a repair that has landed",
@@ -181,6 +217,7 @@ const CHANGES: readonly (readonly [
     "is the one it landed with",
   ],
   ["a comment alone", WAS, `-- the first\n${WAS}`, "No statement of 1.sql changed", "as it landed"],
+  ["the line alone", WAS, SAYS + WAS, "No statement of 1.sql changed"],
   [
     "a statement after the last, and no line",
     WAS,
@@ -209,25 +246,39 @@ const CHANGES: readonly (readonly [
     "on line 3",
   ],
   [
+    "a statement after the last, and the line of the last",
+    WAS,
+    `${SAYS}${WAS}${ROWS};\n`,
+    "statement 4 (line 5) is new",
+    "in a new migration",
+  ],
+  [
     "a number past the end",
     WAS,
-    `-- changed from statement 4: x\n${WAS}${ROWS};\n`,
-    "statement 3 is its last one as it landed",
-    "into a new migration",
+    `-- changed from statement 4: x\n${MENDED}`,
+    "changed from statement 4 on, and the first change is that statement 3 (line 4) is not as it landed",
+    "`-- changed from statement 3: <why>`",
   ],
   [
     "a number inside a locked block",
     LOCKED,
-    `-- changed from statement 3: x\n${LOCKED}`,
-    "starts at statement 2 (line 2 as it landed)",
+    `-- changed from statement 3: x\n${LOCKED.replace("(1), (1)", "(1), (2)")}`,
+    "the first change is that statement 2 (line 3) is not as it landed",
     "`-- changed from statement 2: <why>`",
   ],
   [
     "a statement before the one it names",
     WAS,
     `${SAYS}${TABLE};\nINSERT INTO a VALUES (1), (2);\n${KEY};\n`,
-    "statement 2 (line 3) is not as it landed",
+    "the first change is that statement 2 (line 3) is not as it landed",
     "`-- changed from statement 2: <why>`",
+  ],
+  [
+    "the statement it names as it landed, and a later one gone",
+    WAS,
+    `-- changed from statement 2: x\n${TABLE};\n${ROWS}`,
+    "the first change is that statement 3 (line 3 as it landed) is gone",
+    "`-- changed from statement 3: <why>`",
   ],
 ];
 

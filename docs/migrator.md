@@ -168,6 +168,11 @@ no database. [The upgrade gate](gates/db-upgrade.md) of this repo asks it, and a
 program with a gate of its own can. Its rule is under
 [When MySQL refuses a statement](#when-mysql-refuses-a-statement).
 
+The migrator itself needs no journal. The upgrade gate does: it finds the files
+that have landed by a `meta/_journal.json` beside them, and
+[its page](gates/db-upgrade.md#the-journal-it-reads)
+shows one.
+
 ### The file
 
 A file is SQL statements with `;` between them, or with the line
@@ -188,17 +193,17 @@ start of a file is left out.
 The `text` says what the runner knows, what to look at and which SQL line to run
 afterwards. That line goes into `migration_statement` and is ready to paste.
 
-| What happened                                                                                  | What to do                                                                                                                                                                                            |
-| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| It cannot tell whether a statement happened, or the connection died three times                | Compare the tables it names with what the statement does. Run the line that says it happened, or the line that says it did not.                                                                       |
-| A `LOCK TABLES` block stopped halfway                                                          | Undo by hand what ran and run the line that says it did not happen. Or finish the block by hand and run the line that says it did.                                                                    |
-| A setting of the session is gone, such as a variable                                           | Run the rest of the file by hand, together with what sets the session, and run the line that says the file is done.                                                                                   |
-| A statement reads `LAST_INSERT_ID()` of a session that is gone                                 | Run the rest of the file by hand with that row's id written in its place, and run the line that says the file is done.                                                                                |
-| A statement reads `ROW_COUNT()` or `FOUND_ROWS()`                                              | Run the rest of the file by hand with the number written in its place, and run the line that says the file is done.                                                                                   |
-| A statement that has run has another text in the file now, because another database refused it | Leave the file as it is, since putting it back stops the other database. Finish the file here by hand, so that this database is what the file makes now, and run the line that says the file is done. |
-| A statement that has run has another text in the file now, for any other reason                | Put it in the file back as it was. What has to change goes into a new file. The database needs nothing.                                                                                               |
-| The runner died in a statement that is no longer in the file at that place                     | Put it back as it was, and the runner finds out by itself. If you know that it did not happen, run the line that says so.                                                                             |
-| The earlier way of working left a file unfinished                                              | Settle it in that way's own record, so that it says finished or does not name the file. Write nothing into `migration_statement`.                                                                     |
+| What happened                                                                                                  | What to do                                                                                                                                                                                                                                                                                                                                                                       |
+| -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| It cannot tell whether a statement happened, or the connection died three times                                | Compare the tables it names with what the statement does. Run the line that says it happened, or the line that says it did not.                                                                                                                                                                                                                                                  |
+| A `LOCK TABLES` block stopped halfway                                                                          | Undo by hand what ran and run the line that says it did not happen. Where MySQL refused one of its statements, the block also needs a repair, as below. Or finish the block by hand and run the line that says it did.                                                                                                                                                           |
+| A setting of the session is gone, such as a variable                                                           | Run the rest of the file by hand, together with what sets the session, and run the line that says the file is done.                                                                                                                                                                                                                                                              |
+| A statement reads `LAST_INSERT_ID()` of a session that is gone                                                 | Run the rest of the file by hand with that row's id written in its place, and run the line that says the file is done.                                                                                                                                                                                                                                                           |
+| A statement reads `ROW_COUNT()` or `FOUND_ROWS()`                                                              | Run the rest of the file by hand with the number written in its place, and run the line that says the file is done.                                                                                                                                                                                                                                                              |
+| A statement that has run has another text in the file now, because a database refused a statement in that file | Leave the file as it is, since putting it back stops that database. Finish the file here by hand, so that this database is what the file makes now, and run the line that says the file is done.                                                                                                                                                                                 |
+| A statement that has run has another text in the file now, for any other reason                                | Put it in the file back as it was. What has to change goes into a new file. The database needs nothing.                                                                                                                                                                                                                                                                          |
+| The runner died in a statement that the file has no longer, or has with another text                           | Find out whether it happened. If it did not, run the line that says so, and the runner goes on with the file as it is now. If it did, and a database refused a statement in that file, finish the file here by hand and run the line that says the file is done. If the file changed for any other reason, put the statement back as it was, and the runner finds out by itself. |
+| The earlier way of working left a file unfinished                                                              | Settle it in that way's own record, so that it says finished or does not name the file. Write nothing into `migration_statement`.                                                                                                                                                                                                                                                |
 
 Then start the runner again. It goes on where it stood.
 
@@ -225,25 +230,30 @@ The `text` has that line written out for the statement, with the reason left
 open. The runner does not read it. It is for whoever judges the change, and
 `repairRefused` accepts it where all of this holds:
 
-- The first line is that one, with a number from 1 and a reason. A byte order
-  mark may stand in front of it.
+- The first line is that one, with a number from 1 and a reason in the place of
+  `<why>`. A byte order mark may stand in front of it.
 - It is not the first line the file landed with. A second repair writes a line
   of its own.
 - The migrator can read the file, both as it landed and as it is now.
-- A statement of the file as it landed starts at that number. A `LOCK TABLES`
-  block counts as one, by the number of its first statement.
-- Every statement before it is as it landed, `SET` lines included. From there on
-  the file may say anything, in any number of statements.
+- The statement it names is the first one that changed, and is one that landed. A
+  database that was refused a statement meets it again, so an edit that leaves it
+  as it was repairs nothing. A statement that is gone has changed, a `SET` line
+  counts like any other, and a `LOCK TABLES` block counts as one, by the number of
+  its first statement.
+
+Every statement before that one is then as it landed. From there on the file may
+say anything, in any number of statements. A statement added after everything
+that landed is no repair and goes into a new file.
 
 What the next deploy does with the repaired file differs by database:
 
-| The database                                       | What happens                                                                                                       |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| was refused that statement                         | The runner goes on there with the new text, unless the file needs its old session, as above.                       |
-| had stopped before it                              | The runner goes on where it was and meets the new text.                                                            |
-| had finished the file, as a second server can have | Nothing. A file that is done is not read again, so this database keeps the rows and the structure of the old text. |
-| had run that statement and stopped further on      | The runner asks a person, since the text of a statement that ran is another one now.                               |
-| had a runner die during that statement             | The runner asks a person, since it cannot look for a statement whose text is gone.                                 |
+| The database                                       | What happens                                                                                                                                                                                       |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| was refused that statement                         | The runner goes on there with the new text, unless the file needs its old session or the statement stands in a `LOCK TABLES` block, as above.                                                      |
+| had stopped before it                              | The runner goes on where it was and meets the new text.                                                                                                                                            |
+| had finished the file, as a second server can have | Nothing. A file that is done is not read again, so this database keeps the rows and the structure of the old text.                                                                                 |
+| had run that statement and stopped further on      | The runner asks a person, since the text of a statement that ran is another one now. A `SET` line has no line in the record: a new one runs, and nobody is asked about what ran under the old one. |
+| had a runner die during that statement             | The runner asks a person, since it cannot look for a statement whose text is gone.                                                                                                                 |
 
 So a repair ends in the same structure as the file did as it landed. What has to
 be different goes into a new file, which runs on all of them.

@@ -4,9 +4,9 @@ import { connection, databaseIn, dumpClientIn, dumpOf, migrate } from "../db-rep
 import { compare, type Dump, DUMP, schemaFrom } from "../db-replay/schema.ts";
 
 import { appliedMigrations, landedMigrations } from "./applied-migrations.ts";
-import { type BaseLineage, baseLineages, onTheBaseLineage } from "./base-lineage.ts";
-import { notRun, type Ran, ranIn } from "./ran.ts";
-import { baseRevision, type Event } from "./repo.ts";
+import { type BaseLineage, baseLineages, JOURNAL_FILE, onTheBaseLineage } from "./base-lineage.ts";
+import { isRunHere, notRun, type Ran, ranIn } from "./ran.ts";
+import { baseRevision, type Event, repoFiles } from "./repo.ts";
 
 /**
  * One property, and it is the one the replay gate cannot reach: **a database
@@ -149,13 +149,33 @@ async function replayed(
   });
 }
 
-/** Why the two schemas may differ, by whether the branch repaired a migration that has landed. */
-function whyApart(repaired: readonly string[]): string {
-  if (repaired.length === 0) {
+/** Why the two schemas may differ, by what ran the migrations and which landed ones the branch repaired. */
+function whyApart({ files: onRecord }: Ran, repaired: readonly string[]): string {
+  if (onRecord === undefined) {
     return "The migrations that have run are as they were, so it is a new one that a deployed database passes over or runs elsewhere in the order: a migrator that goes by the newest clock skips an entry whose `when` is not later than it. Give the new migration the newest `when`, unless a deployed database has run it already.";
   }
+  const order =
+    "This repo's migrator runs files in the order the program hands them over, and a deployed database has run the landed ones already. So the new file belongs last, in the journal too.";
+  if (repaired.length === 0) {
+    return `The migrations that have run are as they were, so it is a new one that runs elsewhere in the order on a deployed database. ${order}`;
+  }
   const files = repaired.join(", ");
-  return `This branch repairs ${files}, and a database that finished ${repaired.length === 1 ? "that file" : "one of those files"} before the repair keeps what it made then. Write the repair so that it leaves the same tables, columns, indexes and constraints under the same names, and change what they are in a new migration of this same pull request, which then runs on both. Where that cannot be done, set \`upgrade-gate: false\` in this pull request and put it back as soon as it has landed, as docs/gates/db-upgrade.md says.`;
+  return `This branch repairs ${files}, and a database that finished ${repaired.length === 1 ? "that file" : "one of those files"} before the repair keeps what it made then. Write the repair so that it leaves the same tables, columns, indexes and constraints under the same names, and change what they are in a new migration of this same pull request, which then runs on both. Where that cannot be done, set \`upgrade-gate: false\` in this pull request and put it back as soon as it has landed, as docs/gates/db-upgrade.md says. Where this branch also adds a migration, that can be the cause as well. ${order}`;
+}
+
+/**
+ * What is wrong with a base ref that carries no journal, which is how this gate
+ * finds the migrations that have landed. A program on this repo's migrator needs
+ * none to run, so it can have files that landed and that nothing here names. One
+ * whose journal arrives with this branch passes, as a first lineage does.
+ */
+async function unnamed({ root, url }: Upgrade, from: string): Promise<string[]> {
+  const { files = new Set<string>() } = await ranIn(url);
+  if (files.size === 0) return [];
+  if ((await repoFiles(root, [JOURNAL_FILE, `*/${JOURNAL_FILE}`])).length > 0) return [];
+  return [
+    `neither ${from} nor this branch has a migration journal, and the database built from empty has finished ${[...files].join(", ")}. This gate finds the migrations that have landed by the journal beside them, so without one it checks nothing. Add \`${JOURNAL_FILE}\` to the folder of the migrations, with every file in the order it runs, as docs/gates/db-upgrade.md shows.`,
+  ];
 }
 
 export async function upgradeGate(asked: Upgrade): Promise<Verdict> {
@@ -193,12 +213,15 @@ export async function upgradeGate(asked: Upgrade): Promise<Verdict> {
     };
   }
   const rev = base.rev;
+  const from = rev.slice(0, 7);
 
   const { lineages, problems } = await baseLineages(root, rev);
   if (problems.length > 0) return { problems };
   if (lineages.length === 0) {
+    const unchecked = await unnamed(asked, from);
+    if (unchecked.length > 0) return { problems: unchecked };
     return {
-      note: `upgrade: ${rev.slice(0, 7)} carries no migration lineage, so there is no deployed schema to upgrade from`,
+      note: `upgrade: ${from} carries no migration lineage, so there is no deployed schema to upgrade from`,
       problems: [],
     };
   }
@@ -206,15 +229,14 @@ export async function upgradeGate(asked: Upgrade): Promise<Verdict> {
   const { landed, problems: unreadable } = await landedMigrations(root, rev, lineages);
   if (unreadable.length > 0) return { problems: unreadable };
 
-  const from = rev.slice(0, 7);
   return await inScratchDatabase(url, scratchIn(root), async (scratch) => {
     const ran = await replayed(asked, from, lineages, scratch);
 
-    const { changed: repaired, problems: rewritten } = await appliedMigrations(
+    const { repaired, problems: rewritten } = await appliedMigrations(
       root,
       rev,
       landed,
-      ran.files === undefined ? undefined : repairRefused,
+      (migration) => (isRunHere(ran, migration) ? repairRefused : undefined),
     );
     if (rewritten.length > 0) return { problems: rewritten };
     const unapplied = notRun(from, landed, ran);
@@ -237,7 +259,7 @@ export async function upgradeGate(asked: Upgrade): Promise<Verdict> {
     return {
       log: apart.lines.join("\n"),
       problems: [
-        `a database built from ${from} and migrated by this branch does not reach the schema a fresh database gets — ${apart.headline}. ${whyApart(repaired)}`,
+        `a database built from ${from} and migrated by this branch does not reach the schema a fresh database gets — ${apart.headline}. ${whyApart(ran, repaired)}`,
       ],
     };
   });

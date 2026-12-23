@@ -1,4 +1,5 @@
 import { isForeign } from "../.github/actions/_lib/foreign.ts";
+import type { Foreign } from "../.github/actions/_lib/foreign.ts";
 
 import { numberAt, textIn } from "./database.ts";
 import type { Database, Value } from "./database.ts";
@@ -12,7 +13,7 @@ import type { Before } from "./settle.ts";
 export const RECORD = "migration_statement";
 
 /** The name in the row that says the answer about an earlier way of working has been taken over. */
-export const TAKEN_OVER = "";
+const TAKEN_OVER = "";
 
 /**
  * The times are instants, so they are TIMESTAMP and mean the same whatever zone
@@ -49,9 +50,14 @@ export interface Rows {
   readonly of: (file: string) => readonly Row[];
 }
 
+/** Whatever asks a database a question: the runner's own session, or a gate that has no `mysql2`. */
+interface Reader {
+  readonly rows: (sql: string) => Promise<readonly Foreign[]>;
+}
+
 /** Every row there is; none where the runner has not worked on this database yet. */
-export async function rowsOf(db: Database): Promise<Rows> {
-  let answered: Awaited<ReturnType<Database["rows"]>> = [];
+export async function rowsOf(db: Reader): Promise<Rows> {
+  let answered: readonly Foreign[] = [];
   try {
     answered = await db.rows(
       `SELECT \`file\`, \`number\`, \`hash\`, \`attempts\`, \`finished\` IS NOT NULL AS isFinished
@@ -77,6 +83,23 @@ export async function rowsOf(db: Database): Promise<Rows> {
     hasTakenOver: byFile.has(TAKEN_OVER),
     files: [...byFile.keys()].filter((file) => file !== TAKEN_OVER),
     of: (file) => byFile.get(file) ?? [],
+  };
+}
+
+/** The files a database has rows of, also those the caller does not have. */
+export interface Recorded {
+  readonly finished: readonly string[];
+  /** Files of which something ran, or was about to, and that are not done. */
+  readonly unfinished: readonly string[];
+}
+
+export async function recordedIn(db: Reader): Promise<Recorded> {
+  const rows = await rowsOf(db);
+  const isDone = (file: string): boolean =>
+    rows.of(file).some(({ number }) => number === WHOLE_FILE);
+  return {
+    finished: rows.files.filter(isDone),
+    unfinished: rows.files.filter((file) => !isDone(file)),
   };
 }
 

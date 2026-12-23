@@ -73,7 +73,7 @@ export const DEFAULT: Product = {
   secondCheck: "CONSTRAINT_2",
 };
 
-const MYSQL: Product = {
+export const MYSQL: Product = {
   name: "MySQL",
   image: MYSQL_IMAGE,
   version: "8.0.",

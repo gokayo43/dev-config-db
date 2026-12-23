@@ -1,3 +1,4 @@
+import { RECORD } from "../../../migrator/record.ts";
 import type { Verdict } from "../_lib/annotations.ts";
 import { mapAt, textAt } from "../_lib/foreign.ts";
 import {
@@ -140,10 +141,11 @@ export async function replayGate({
   );
 
   // An exit code of 0 over a lineage nobody pointed the migrator at looks
-  // exactly like a clean rebuild. The journal is left out of the count on
-  // purpose: a migrator that recorded having applied nothing leaves that table
-  // and nothing else, which is the shape this refuses.
-  const built = (await objectsIn(url)).filter((name) => name !== JOURNAL);
+  // exactly like a clean rebuild. A migrator's own table, drizzle's or
+  // this repo's, is left out of the count on purpose: one that recorded having
+  // applied nothing leaves that table and nothing else, which is the shape this
+  // refuses.
+  const built = (await objectsIn(url)).filter((name) => name !== JOURNAL && name !== RECORD);
   if (built.length === 0) {
     return {
       problems: [

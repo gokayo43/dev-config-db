@@ -1,12 +1,19 @@
 import { migrationFile } from "./file.ts";
 import type { MigrationFile } from "./file.ts";
 
-/** The first line of a landed file that changed because a database refused statement `number`. */
-export function repairLine(number: number): string {
-  return `-- changed from statement ${number}: <why>`;
+/** What stands in the printed line until somebody writes the reason there. */
+export const WHY = "<why>";
+
+function lineOf(number: string, why: string): string {
+  return `-- changed from statement ${number}: ${why}`;
 }
 
-const REPAIR_LINE = /^-- changed from statement ([1-9]\d*):\s*\S/u;
+/** The first line of a landed file that changed because a database refused statement `number`. */
+export function repairLine(number: number): string {
+  return lineOf(String(number), WHY);
+}
+
+const REPAIR_LINE = new RegExp(`^${lineOf("([1-9]\\d*)", `\\s*(?!${WHY}$)\\S`)}`, "u");
 
 function firstLineOf(sql: string): string {
   return (sql.split("\n", 1)[0] ?? "").replace(/^\uFEFF/u, "").trimEnd();
@@ -45,31 +52,13 @@ function firstChange(landed: MigrationFile, stands: MigrationFile): Change | nul
   };
 }
 
-/** No first line speaks for the change. `hasLanded` where there is one, from an earlier change. */
-function unsaid(
-  name: string,
-  { statements }: MigrationFile,
-  change: Change | null,
-  hasLanded: boolean,
-): string {
-  if (change === null) {
-    return `No statement of ${name} changed, and something around them did. Put the file back as it landed, comments and white space included.`;
-  }
-  const { number, said } = change;
-  if (number > statements) {
-    return `In ${name} ${said}, after everything that landed. Put the file back as it landed, and write that statement in a new migration.`;
-  }
-  const line = hasLanded
-    ? "is the one it landed with, which is about an earlier change"
-    : "does not say from which statement on it changed";
-  return `In ${name} ${said}, and the first line of the file ${line}. Put the file back as it landed, comments included, and make the change in a new migration. Only where a database refused statement ${number} does the change belong in this file. Then its first line is \`${repairLine(number)}\`, with the reason in the place of <why>.`;
-}
-
 /**
  * Why `now` may not take the place of `was`, the same file as it landed, or
- * nothing where it may. A database that was refused the statement the first
- * line names has run the ones before it, and the runner compares each of those
- * with the file, so they stay as they are.
+ * nothing where it may. A database that was refused a statement meets that one
+ * again, so the statement the first line names has to be the first that changed.
+ * The ones before it have run there. The runner compares those with the file,
+ * and the `SET` lines among them it runs again, because they set the session
+ * the later ones run in.
  */
 export function repairRefused(name: string, was: string, now: string): string | null {
   const landed = readFrom(name, was);
@@ -80,23 +69,26 @@ export function repairRefused(name: string, was: string, now: string): string | 
   if (typeof stands === "string") {
     return `${stands}. Mend that first, since the statements of the file are compared with those that landed.`;
   }
-  const first = firstLineOf(now);
-  const said = REPAIR_LINE.exec(first)?.[1];
   const change = firstChange(landed, stands);
-  if (said === undefined || first === firstLineOf(was)) {
-    return unsaid(name, landed, change, said !== undefined);
+  if (change === null) {
+    return `No statement of ${name} changed, and something around them did. Put the file back as it landed, comments and white space included.`;
   }
-  const from = Number(said);
-  const says = `The first line of ${name} says that it changed from statement ${said} on`;
-  if (from > landed.statements) {
-    return `${says}, and statement ${landed.statements} is its last one as it landed. Name the statement that the database refused. A statement after the last one goes into a new migration.`;
+  const { number, said } = change;
+  if (number > landed.statements) {
+    return `In ${name} ${said}, after everything that landed. Put the file back as it landed, and write that statement in a new migration.`;
   }
-  const holding = landed.units.findLast(({ number }) => number <= from);
-  if (holding !== undefined && holding.number < from) {
-    return `${says}. That one is inside the LOCK TABLES block that starts at statement ${holding.number} (line ${holding.line} as it landed), and a block runs as one. Write \`${repairLine(holding.number)}\`.`;
+  const right = `\`${repairLine(number)}\`, with the reason in the place of ${WHY}`;
+  const first = firstLineOf(now);
+  const named = REPAIR_LINE.exec(first)?.[1];
+  if (named === undefined || first === firstLineOf(was)) {
+    const line =
+      named === undefined
+        ? "does not say from which statement on it changed and why"
+        : "is the one it landed with, which is about an earlier change";
+    return `In ${name} ${said}, and the first line of the file ${line}. Put the file back as it landed, comments included, and make the change in a new migration. Only where a database refused statement ${number} does the change belong in this file. Then its first line is ${right}.`;
   }
-  if (change !== null && change.number < from) {
-    return `${says}, and ${change.said}. A database that was refused statement ${said} has run the ones before it and never runs them again. Put statement ${change.number} back as it landed. Where that is the one the database refused, the first line is \`${repairLine(change.number)}\`.`;
+  if (Number(named) !== number) {
+    return `The first line of ${name} says that it changed from statement ${named} on, and the first change is that ${said}. A database goes on at the statement it refused and never runs the ones before it again, so the first line names the first statement that changed. Where a database refused statement ${number}, that line is ${right}. Where none did, put statement ${number} back as it landed.`;
   }
   return null;
 }

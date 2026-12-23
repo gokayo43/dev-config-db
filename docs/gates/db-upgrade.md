@@ -132,9 +132,13 @@ app boots against is the fresh one and is never touched by any of this.
   `.sql` file no journal names. For a program on this repo's migrator a changed
   file passes where it is
   [a repair](#when-a-landed-migration-cannot-run), and is otherwise refused with
-  what is wrong with it as one.
+  what is wrong with it as one. In a program with two migrators that holds for
+  the files this repo's ran.
 - **A repair that ends in another schema** than the file did as it landed. A
   database that had finished the file keeps the old result.
+- **A program on this repo's migrator without a journal**, on the base ref and on
+  this branch alike. That migrator runs without one, and the gate would have
+  nothing to compare. [The journal it reads](#the-journal-it-reads) shows one.
 - **A journal that cannot be read**, on either side. Without it there is no
   telling which migrations have run.
 - **A lineage the base ref carried that this tree does not have** — moved or
@@ -167,20 +171,39 @@ migrated into one database share one high-water mark.
 
 So the check here asks the weaker question the dialect allows: every clock the
 base ref's lineages name has to be in the one journal the replay produced. A
-repo with several lineages is told that one of them was not applied, without
-being told which. A repo with one — which is both consumers — gets the same
-answer theirs would give.
+repo with several lineages is told the folder of each one that was not applied in
+full, and not which of its migrations is missing. A repo with one — which is both
+consumers — gets the same answer theirs would give.
 
 A program on this repo's migrator hands it files by name, and there a migration
 has run where a file of its name is finished on record. The gate expects the name
 the journal has, its `tag`, with or without `.sql`: `0001_codes` or
-`0001_codes.sql`, and never `drizzle/0001_codes.sql`. So this check does tell two
-lineages apart, and it names each migration it did not find and the files that
-are on record.
+`0001_codes.sql`, and never `drizzle/0001_codes.sql`. So this check also names
+each migration it did not find, and the files that are on record.
 
 Where the database has neither table, the check is skipped rather than failed:
 that is a migrator that keeps no journal, the re-runnable kind, and what grades
 it is the replay gate's second pass.
+
+### The journal it reads
+
+**The gate finds the migrations that have landed by the journal beside them**,
+whichever migrator runs them. This repo's needs none to run, so a program on it
+keeps one for the gate, as `meta/_journal.json` in the folder of its files:
+
+```json
+{
+  "entries": [
+    { "tag": "0001_customers", "when": 1 },
+    { "tag": "0002_orders", "when": 2 }
+  ]
+}
+```
+
+It names every file without its `.sql`, in the order the program runs them. `when`
+is any number that stays what it was: this repo's migrator reads no clock, and the
+gate refuses one that changes. A file the journal leaves out is not held to
+anything on this page.
 
 ## When a landed migration cannot run
 
@@ -192,8 +215,9 @@ it and never reaches a later one.
 **A program on this repo's migrator repairs the file and leaves the gate on.** Its
 migrator kept the statements before the refused one on record and goes on at that
 one, whatever it says by then. The changed file says in its first line from which
-statement on it changed, `-- changed from statement 3: two rows have one code`,
-and every statement before that one stays as it landed.
+statement on it changed, `-- changed from statement 3: two rows have one code`.
+That statement is the first one that changed, and every one before it stays as it
+landed.
 [When MySQL refuses a statement](../migrator.md#when-mysql-refuses-a-statement)
 is the whole rule, and what each deployed database makes of such a file. The gate
 knows that a program has this migrator by the table `migration_statement` in the
@@ -210,6 +234,10 @@ back as soon as it has landed. Until then no pull request is held to this page,
 so nothing else should land in between. Those cases are a program on another
 migrator, a lineage that is squashed, a repair that cannot end in the same
 schema, and a landed file this repo's migrator cannot read.
+
+**The pin of the workflow and the installed package are moved together.** The gate
+judges a repair with the rule at the commit the workflow is pinned to, and the
+program runs the file with the migrator it installed.
 
 A migrator that keeps no journal and runs every file each time is held to the
 rule too, though an edit would reach its deployed databases.

@@ -515,6 +515,12 @@ test("a statement that changed after the runner died in it is a question for a p
   expect(ended).toMatchObject({ kind: "needs-person", statement: 1 });
   expect(await tables(database)).toEqual(["t"]);
   expect(await columns(database, "t")).toEqual(["id", "n"]);
+  expect(textOf(ended)).toContain("No table's definition differs");
+  for (const line of sqlIn(textOf(ended))) {
+    if (line.startsWith("DELETE")) await database.ask(line);
+  }
+  expect(await migrated(database, files)).toEqual({ kind: "up-to-date" });
+  expect(await columns(database, "t")).toEqual(["id", "n", "d"]);
 });
 
 test("a statement that left the file after a runner died in it may have happened, and settles once it is back", async () => {
@@ -525,9 +531,9 @@ test("a statement that left the file after a runner died in it may have happened
   expect(ended).toMatchObject({ kind: "needs-person", file: "1.sql", statement: 2 });
   expect(textOf(ended)).toContain("Nobody knows whether it happened");
   expect(textOf(ended)).not.toContain("has run");
-  expect(sqlIn(textOf(ended))).toEqual([
+  expect(sqlIn(textOf(ended))[0]).toBe(
     "DELETE FROM `migration_statement` WHERE `file` = '1.sql' AND `number` = 2;",
-  ]);
+  );
   expect(await migrated(database, files)).toEqual({ kind: "up-to-date" });
   expect(await columns(database, "t")).toEqual(["id", "n", "c"]);
 });

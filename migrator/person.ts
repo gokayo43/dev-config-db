@@ -3,7 +3,7 @@ import type { Holder, NeedsPerson } from "./outcome.ts";
 import { lostFor } from "./owed.ts";
 import type { Lost } from "./owed.ts";
 import { byHand, RECORD } from "./record.ts";
-import { repairLine } from "./repaired.ts";
+import { repairLine, WHY } from "./repaired.ts";
 
 /** Every text a person reads when a run ends before it is done. */
 
@@ -30,26 +30,23 @@ function asking(file: MigrationFile, statement: number, text: string): NeedsPers
   return { kind: "needs-person", file: file.name, statement, text };
 }
 
-/** `differ` is nothing where no reading from before the unit was kept. */
+/** `differ` is nothing where there is no reading from before the statement to compare with. */
+function seenOf(differ: readonly string[] | null): string {
+  if (differ === null) return "";
+  return differ.length === 0
+    ? "No table's definition differs from how it was before. "
+    : `These tables differ from how they were before: ${listOf(differ)}. The column \`before\` of its row in ${RECORD} holds how they were. `;
+}
+
 export function cannotTell(
   file: MigrationFile,
   unit: Unit,
   differ: readonly string[] | null,
-  isChanged: boolean,
 ): NeedsPerson {
-  const changed = isChanged
-    ? "The file says something else for this statement than it said then, so look for the statement as it was. "
-    : "";
-  const seen =
-    differ === null
-      ? ""
-      : differ.length === 0
-        ? "No table's definition differs from how it was before. "
-        : `These tables differ from how they were before: ${listOf(differ)}. The column \`before\` of its row in ${RECORD} holds how they were. `;
   return asking(
     file,
     unit.number,
-    `A runner died during ${statementOf(file, unit)}\nIt cannot be told whether that statement happened. ${changed}${seen}Look at the database and compare it with what the statement does. ${twoLines(file, unit)}`,
+    `A runner died during ${statementOf(file, unit)}\nIt cannot be told whether that statement happened. ${seenOf(differ)}Look at the database and compare it with what the statement does. ${twoLines(file, unit)}`,
   );
 }
 
@@ -59,6 +56,11 @@ export function diedTooOften(file: MigrationFile, unit: Unit, attempts: number):
     unit.number,
     `The connection was lost ${attempts} times during ${statementOf(file, unit)}\nIt did not happen any of those times, and it may be what ends the connection or the server, so it is not tried again. Read the server's error log first. ${twoLines(file, unit)}`,
   );
+}
+
+/** What a landed file needs where it changes from `unit` on. */
+function landedSays({ number }: Unit): string {
+  return `If you change a statement in a file that has landed, the file says so in its first line, with the reason in the place of ${WHY}:\n${repairLine(number)}`;
 }
 
 /** `refusal` is what MySQL said where it refused a statement in the middle of the block. */
@@ -71,10 +73,14 @@ export function halfBlock(
     refusal === null
       ? `A runner died during the locked block that starts with ${statementOf(file, unit)}\nAny number of its statements may have run. `
       : `MySQL refused a statement in the middle of the locked block that starts with ${statementOf(file, unit)}\nThe statement was: ${refusal.statement}\nMySQL said: ${refusal.message}\nThe statements before it have run. `;
+  const undone =
+    refusal === null
+      ? "Either undo what ran by hand and then run:"
+      : `Either undo what ran by hand, and change the statement in this file, or the data it stumbles over. ${landedSays(unit)}\nThen run:`;
   return asking(
     file,
     unit.number,
-    `${how}Either undo what ran by hand and then run:\n${byHand.didNotHappen(file.name, unit.number)}\nOr finish the block by hand and then run:\n${byHand.happened(file.name, unit)}\nThen start the runner again.`,
+    `${how}${undone}\n${byHand.didNotHappen(file.name, unit.number)}\nOr finish the block by hand and then run:\n${byHand.happened(file.name, unit)}\nThen start the runner again.`,
   );
 }
 
@@ -107,12 +113,21 @@ export function sessionGone(file: MigrationFile, unit: Unit, lost: Lost): NeedsP
   );
 }
 
-/** A runner died in a statement that is not in the file any more. */
-export function statementGone(file: MigrationFile, statement: number): NeedsPerson {
+/** For a file that changed because a database refused a statement in it, once this database has run the old text. */
+function finishByHand(file: MigrationFile): string {
+  return `leave the file as it is, since putting it back stops that database. Finish the file here by hand, so that this database is what the file makes now, and run:\n${byHand.done(file.name)}`;
+}
+
+/** A runner died in a statement that the file has no longer, or has with another text. */
+export function statementGone(
+  file: MigrationFile,
+  statement: number,
+  differ: readonly string[] | null,
+): NeedsPerson {
   return asking(
     file,
     statement,
-    `A runner died during statement ${statement} of ${file.name}, and the file no longer has that statement in that place. Nobody knows whether it happened. Put the statement back in the file as it was and start the runner again, which then finds out by itself. If you know that it did not happen, you can leave it out of the file and run:\n${byHand.didNotHappen(file.name, statement)}\nThen start the runner again.`,
+    `A runner died during statement ${statement} of ${file.name}, and the file no longer says in that place what it said then. Nobody knows whether it happened. ${seenOf(differ)}Look at the database and compare it with what the statement did as it was.\nIf it did not happen, or you have undone what it did, run:\n${byHand.didNotHappen(file.name, statement)}\nThe runner then goes on with the file as it is now.\nIf it happened, and the file was changed because a database refused a statement in it, ${finishByHand(file)}\nIf the file was changed for any other reason, put the statement back in the file as it was, and the runner finds out by itself.\nThen start the runner again.`,
   );
 }
 
@@ -120,7 +135,7 @@ export function textChanged(file: MigrationFile, statement: number): NeedsPerson
   return asking(
     file,
     statement,
-    `Statement ${statement} of ${file.name} has run on this database with another text than the file has now. There are two ways on.\nIf the file was changed because another database refused that statement, leave the file as it is, since putting it back stops the other one. Finish the file here by hand, so that this database is what the file makes now, and run:\n${byHand.done(file.name)}\nIf it was changed for any other reason, put the statements that have run back in the file as they were. What has to change after they ran goes into a new file, and nothing has to be run on the database.\nThen start the runner again.`,
+    `Statement ${statement} of ${file.name} has run on this database with another text than the file has now. There are two ways on.\nIf the file was changed because a database refused a statement in it, ${finishByHand(file)}\nIf it was changed for any other reason, put the statements that have run back in the file as they were. What has to change after they ran goes into a new file, and nothing has to be run on the database.\nThen start the runner again.`,
   );
 }
 
@@ -180,5 +195,5 @@ export function unrecorded(
 }
 
 export function refusedBy(file: MigrationFile, unit: Unit, message: string): string {
-  return `MySQL refused ${statementOf(file, unit)}\nMySQL said: ${message}\n${unitLeft(unit)} Change the statement in this file, or the data it stumbles over. If you change a statement in a file that has landed, the file says so in its first line, with the reason in the place of <why>:\n${repairLine(unit.number)}\n${nextRun(file, unit)}`;
+  return `MySQL refused ${statementOf(file, unit)}\nMySQL said: ${message}\n${unitLeft(unit)} Change the statement in this file, or the data it stumbles over. ${landedSays(unit)}\n${nextRun(file, unit)}`;
 }
