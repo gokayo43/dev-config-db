@@ -12,7 +12,12 @@ import { git } from "./repo.ts";
  * it did and never reads its file again, so any change to it is a change only
  * a fresh database gets. The schema comparison in `upgrade.ts` meets a change
  * that reaches the schema. It cannot meet one that moves rows alone, so the
- * files and their journal entries are compared here, before the replay.
+ * files and their journal entries are compared here.
+ *
+ * A migrator that goes on in the middle of a file does read a landed file
+ * again, on a database that refused one of its statements. Which files such a
+ * migrator ran, and which change to one it can take, is not for this module to
+ * know, so the caller hands in the rule for each migration.
  *
  * Its own module because `base-lineage.ts` is a copy of dev-config's and the
  * original has no such check. Nothing here is about MySQL, so it belongs there
@@ -87,74 +92,95 @@ function unreadable(path: string, whose: string): string {
 }
 
 /** A lineage the base ref carried, as its journal reads there and on this branch. */
-interface Journals {
-  readonly dir: string;
+export interface Landed extends BaseLineage {
   readonly base: readonly Entry[];
   readonly branch: readonly Entry[];
 }
 
-/** What this branch did to the migrations the base ref has in one lineage, each by name. */
-function rewrittenIn(
-  { dir, base, branch }: Journals,
-  changed: ReadonlyMap<string, "changed" | "gone">,
-): string[] {
-  const now = new Map(branch.map(({ tag, when }) => [tag, when]));
-  const faults = base.flatMap(({ tag, when }) => {
-    const file = changed.get(`${dir}/${tag}.sql`);
-    const clock = now.get(tag);
-    return [
-      ...(file === undefined ? [] : [`${tag}.sql is ${file}`]),
-      ...(clock === undefined ? [`the journal no longer names ${tag}`] : []),
-      ...(clock === undefined || clock === when
-        ? []
-        : [`the journal gives ${tag} another \`when\``]),
-    ];
-  });
-
-  const had = new Set(base.map(({ tag }) => tag));
-  const order = branch.filter(({ tag }) => had.has(tag));
-  const moved = base.find(({ tag }, at) => order[at]?.tag !== tag);
-  if (order.length === base.length && moved !== undefined) {
-    faults.push(`the journal lists them in another order, from ${moved.tag} on`);
-  }
-  return faults;
-}
-
-/**
- * The clocks each lineage's journal names at the base ref, or the problems: one
- * per journal that cannot be read, and one per lineage whose migrations this
- * branch rewrote, naming each of them.
- */
-export async function appliedMigrations(
+/** What each lineage's journal names on both sides, or a problem for each one that cannot be read. */
+export async function landedMigrations(
   root: string,
   rev: string,
   lineages: readonly BaseLineage[],
-): Promise<{ named: { dir: string; clocks: number[] }[]; problems: string[] }> {
-  const from = rev.slice(0, 7);
+): Promise<{ landed: Landed[]; problems: string[] }> {
   const problems: string[] = [];
-  const journals: Journals[] = [];
+  const landed: Landed[] = [];
   for (const { dir, files } of lineages) {
     const path = `${dir}/${JOURNAL_FILE}`;
     const base = entriesOf(files.find((file) => file.path === JOURNAL_FILE)?.text ?? "");
     const branch = entriesOf(await Bun.file(join(root, path)).text());
-    if (base === undefined) problems.push(unreadable(path, from));
+    if (base === undefined) problems.push(unreadable(path, rev.slice(0, 7)));
     if (branch === undefined) problems.push(unreadable(path, "this branch"));
-    if (base !== undefined && branch !== undefined) journals.push({ dir, base, branch });
+    if (base !== undefined && branch !== undefined) landed.push({ dir, files, base, branch });
   }
+  return { landed, problems };
+}
 
+/** Why a landed file may not change from `was` to `now`, or nothing where it may. */
+type Refusal = (name: string, was: string, now: string) => string | null;
+
+/** The rule by which a landed file may change, or nothing where no change to it can be taken. */
+export type RuleFor = (migration: Entry) => Refusal | undefined;
+
+/** From where on this branch lists the landed migrations in another order. */
+function movedIn({ base, branch }: Landed): string | undefined {
+  const had = new Set(base.map(({ tag }) => tag));
+  const order = branch.filter(({ tag }) => had.has(tag));
+  if (order.length !== base.length) return undefined;
+  return base.find(({ tag }, at) => order[at]?.tag !== tag)?.tag;
+}
+
+/**
+ * The problems: one per lineage whose migrations this branch rewrote, naming
+ * each of them, and one per changed file that its rule refuses. `repaired` is
+ * the changed files that their rule let through.
+ */
+export async function appliedMigrations(
+  root: string,
+  rev: string,
+  landed: readonly Landed[],
+  ruleFor: RuleFor,
+): Promise<{ repaired: string[]; problems: string[] }> {
+  const from = rev.slice(0, 7);
+  const problems: string[] = [];
+  const repaired: string[] = [];
   const changed = await changedSince(
     root,
     rev,
-    lineages.map(({ dir }) => dir),
+    landed.map(({ dir }) => dir),
   );
-  for (const lineage of journals) {
-    const faults = rewrittenIn(lineage, changed);
+  for (const lineage of landed) {
+    const { dir, files, base, branch } = lineage;
+    const texts = new Map(files.map((file) => [file.path, file.text]));
+    const clocks = new Map(branch.map(({ tag, when }) => [tag, when]));
+    const faults: string[] = [];
+    for (const migration of base) {
+      const { tag, when } = migration;
+      const name = `${tag}.sql`;
+      const path = `${dir}/${name}`;
+      const how = changed.get(path);
+      const rule = how === "changed" ? ruleFor(migration) : undefined;
+      // A journal can name a file the base ref did not have, and then there is no text to compare.
+      const was = texts.get(name);
+      if (rule !== undefined && was !== undefined) {
+        const why = rule(name, was, await Bun.file(join(root, path)).text());
+        if (why === null) repaired.push(path);
+        else problems.push(`this branch changes ${path}, which ${from} already has. ${why}`);
+      } else if (how !== undefined) faults.push(`${name} is ${how}`);
+
+      const clock = clocks.get(tag);
+      if (clock === undefined) faults.push(`the journal no longer names ${tag}`);
+      else if (clock !== when) faults.push(`the journal gives ${tag} another \`when\``);
+    }
+    const moved = movedIn(lineage);
+    if (moved !== undefined) {
+      faults.push(`the journal lists them in another order, from ${moved} on`);
+    }
     if (faults.length > 0) {
       problems.push(
-        `this branch rewrites migrations ${from} already has in ${lineage.dir}: ${faults.join("; ")}. A database that has run a migration never runs it again, so the change reaches fresh databases alone. Put each back as ${from} has it, comments included, and make the change in a new migration.`,
+        `this branch rewrites migrations ${from} already has in ${dir}: ${faults.join("; ")}. A database that has run a migration never runs it again, so the change reaches fresh databases alone. Put each back as ${from} has it, comments included, and make the change in a new migration.`,
       );
     }
   }
-  const named = journals.map(({ dir, base }) => ({ dir, clocks: base.map(({ when }) => when) }));
-  return { named, problems };
+  return { repaired, problems };
 }

@@ -157,11 +157,12 @@ passes, and the pass reads exactly like a history that rebuilds.
   script or a previous run has been in, that claim is about the two of them
   together and nobody can tell which built what.
 - **A `db:migrate` that succeeds and builds nothing.** Read off the catalogue
-  afterwards, with the migrator's own journal excluded: drizzle's MySQL migrator
+  afterwards, with the migrator's own table excluded: drizzle's MySQL migrator
   keeps `__drizzle_migrations` **in the database being migrated**, unqualified —
-  its Postgres migrator puts the same table in a schema of its own — so a run
-  that recorded having applied nothing still leaves one table behind, and
-  counting it as schema is how a repo with no lineage at all passes.
+  its Postgres migrator puts the same table in a schema of its own — and
+  [this repo's](../migrator.md) keeps `migration_statement` there. So a run that
+  recorded having applied nothing still leaves one table behind, and counting it
+  as schema is how a repo with no lineage at all passes.
 
 ## Evidence
 

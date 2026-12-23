@@ -199,7 +199,7 @@ class Turn {
     const owed = owes(file, rows);
     if (owed.is === "done") return undefined;
     if (owed.is === "changed") return textChanged(file, owed.number);
-    if (owed.is === "missing") return statementGone(file, owed.number);
+    if (owed.is === "missing") return statementGone(file, owed.number, null);
     // The last file's rows have left the session an id that this one could read.
     if (file.units.some(({ reads }) => reads === "last id")) this.#db.stray();
     await this.#db.fix();
@@ -230,9 +230,8 @@ class Turn {
     if (verdict === "happened") await this.#record.finish(file.name, unit);
     if (verdict === "cannot tell") {
       const differ = before === null ? null : differing(before, now);
-      return unit.kind === "block" && unit.hash === hash
-        ? halfBlock(file, unit, null)
-        : cannotTell(file, unit, differ, unit.hash !== hash);
+      if (unit.hash !== hash) return statementGone(file, unit.number, differ);
+      return unit.kind === "block" ? halfBlock(file, unit, null) : cannotTell(file, unit, differ);
     }
     return verdict === "did not happen" && attempts >= MOST_ATTEMPTS
       ? diedTooOften(file, unit, attempts)

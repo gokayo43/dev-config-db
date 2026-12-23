@@ -3,7 +3,9 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { createConnection } from "mysql2/promise";
 
 import type { Event, Outcome } from "../migrator/outcome.ts";
+import { migrationFile } from "../migrator/file.ts";
 import { PACE } from "../migrator/pace.ts";
+import { repairRefused } from "../migrator/repaired.ts";
 import { recordedOf, statusOf } from "../migrator/status.ts";
 import type { Status } from "../migrator/status.ts";
 
@@ -69,6 +71,67 @@ describe("a statement MySQL refuses", () => {
     expect(await numbers(database)).toEqual([2, 3, 3]);
   });
 
+  /** Two rows of `t` have one number on the database that refuses statement 3, and none have on the other. */
+  describe("in a file that has landed", () => {
+    const BEFORE = [ONE_MORE, "CREATE TABLE u (id int NOT NULL, PRIMARY KEY (id))"];
+    const landed = [...BEFORE, "ALTER TABLE t ADD UNIQUE KEY one (n)"].join(";\n");
+    const FREED = "UPDATE t SET n = -id WHERE id > 1";
+    const repaired = [...BEFORE, FREED, "ALTER TABLE t ADD UNIQUE KEY one (n)"].join(";\n");
+
+    test("is repaired from there on with the first line the text gives, and the runner goes on", async () => {
+      await using database = await slice(T, "INSERT INTO t VALUES (1, 5), (2, 5)");
+      const ended = await migrated(database, [migrationFile("1.sql", landed)]);
+      expect(ended).toMatchObject({ kind: "refused", statement: 3, error: { errno: 1062 } });
+      const line = textOf(ended)
+        .split("\n")
+        .find((each) => each.startsWith("--"));
+      const now = `${line?.replace("<why>", "two rows have one n")}\n${repaired}`;
+      expect(repairRefused("1.sql", landed, now)).toBeNull();
+      expect(await migrated(database, [migrationFile("1.sql", now)])).toEqual({
+        kind: "up-to-date",
+      });
+      expect(await numbers(database)).toEqual([6, -2]);
+    });
+
+    test("is finished by hand where it had run before another database refused it", async () => {
+      await using database = await slice(T, "INSERT INTO t VALUES (1, 5), (2, 6)");
+      const more = ";\nUPDATE missing SET n = 1";
+      const first = await migrated(database, [migrationFile("1.sql", landed + more)]);
+      expect(first).toMatchObject({ kind: "refused", statement: 4 });
+      const files = [migrationFile("1.sql", repaired)];
+      const ended = await migrated(database, files);
+      expect(ended).toMatchObject({ kind: "needs-person", statement: 3 });
+      expect(textOf(ended)).toContain("because a database refused a statement in it");
+      expect(sqlIn(textOf(ended))).toHaveLength(1);
+      for (const sql of [FREED, ...sqlIn(textOf(ended))]) await database.ask(sql);
+      expect(await migrated(database, files)).toEqual({ kind: "up-to-date" });
+      expect(await numbers(database)).toEqual([6, -2]);
+    });
+
+    /** What a person here does for each repair, so that this database is what the file makes now. */
+    for (const [what, now, byHand] of [
+      ["has another text", repaired, FREED],
+      ["is gone", BEFORE.join(";\n"), "ALTER TABLE t DROP KEY one"],
+    ] as const) {
+      test(`is finished by hand where a runner died after the statement, which ${what} since`, async () => {
+        await using database = await slice(T, "INSERT INTO t VALUES (1, 5), (2, 6)");
+        const was = [migrationFile("1.sql", landed)];
+        expect(await killed(database, was, "after", (sql) => sql.startsWith("ALTER"))).toBe(true);
+        expect(
+          repairRefused("1.sql", landed, `-- changed from statement 3: two rows\n${now}`),
+        ).toBeNull();
+        const files = [migrationFile("1.sql", now)];
+        const ended = await migrated(database, files);
+        expect(ended).toMatchObject({ kind: "needs-person", statement: 3 });
+        expect(textOf(ended)).toContain("because a database refused a statement in it");
+        const done = sqlIn(textOf(ended)).filter((sql) => !sql.startsWith("DELETE"));
+        for (const sql of [byHand, ...done]) await database.ask(sql);
+        expect(await migrated(database, files)).toEqual({ kind: "up-to-date" });
+        expect(await numbers(database)).toEqual(what === "is gone" ? [6, 7] : [6, -2]);
+      });
+    }
+  });
+
   test("of a structure leaves the tables and the record as they were", async () => {
     await using database = await slice(T);
     const ended = await migrated(database, [
@@ -121,6 +184,7 @@ describe("a statement MySQL refuses", () => {
       statement: 1,
     });
     expect(textOf(ended)).toContain("UPDATE t SET missing = 1");
+    expect(textOf(ended)).toContain("\n-- changed from statement 1: <why>\n");
     expect(await numbers(database)).toEqual([1]);
     expect(await record(database)).toEqual(["1.sql/1*"]);
   });

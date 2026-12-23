@@ -1198,6 +1198,14 @@ async function rowsOf(db) {
 		of: (file) => byFile.get(file) ?? []
 	};
 }
+async function recordedIn(db) {
+	const rows = await rowsOf(db);
+	const isDone = (file) => rows.of(file).some(({ number }) => number === 0);
+	return {
+		finished: rows.files.filter(isDone),
+		unfinished: rows.files.filter((file) => !isDone(file))
+	};
+}
 /** The record, as the runner that holds the lock writes it. */
 var Record = class {
 	#db;
@@ -1274,6 +1282,69 @@ const byHand = {
 	didNotHappen: (file, number) => `DELETE FROM \`${RECORD}\` WHERE \`file\` = ${quoted(file)} AND \`number\` = ${number};`,
 	done: (file) => `INSERT INTO \`${RECORD}\` (\`file\`, \`number\`, \`hash\`, \`attempts\`, \`started\`, \`finished\`) VALUES (${quoted(file)}, 0, '', 1, ${NOW}, ${NOW});`
 };
+// migrator/repaired.ts
+/** What stands in the printed line until somebody writes the reason there. */
+const WHY = "<why>";
+function lineOf(number, why) {
+	return `-- changed from statement ${number}: ${why}`;
+}
+/** The first line of a landed file that changed because a database refused statement `number`. */
+function repairLine(number) {
+	return lineOf(String(number), WHY);
+}
+const REPAIR_LINE = new RegExp(`^${lineOf("([1-9]\\d*)", `\\s*(?!${WHY}$)\\S`)}`, "u");
+function firstLineOf(sql) {
+	return (sql.split("\n", 1)[0] ?? "").replace(/^\uFEFF/u, "").trimEnd();
+}
+/** The file, or why it cannot be read. */
+function readFrom(name, sql) {
+	try {
+		return migrationFile(name, sql);
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+}
+function firstChange(landed, stands) {
+	const at = (landed.units.length > stands.units.length ? landed : stands).units.findIndex((_unit, index) => landed.units[index]?.text !== stands.units[index]?.text);
+	const was = landed.units[at];
+	const is = stands.units[at];
+	if (is !== void 0) {
+		const how = was === void 0 ? "is new" : "is not as it landed";
+		return {
+			number: is.number,
+			said: `statement ${is.number} (line ${is.line}) ${how}`
+		};
+	}
+	if (was === void 0) return null;
+	return {
+		number: was.number,
+		said: `statement ${was.number} (line ${was.line} as it landed) is gone`
+	};
+}
+/**
+* Why `now` may not take the place of `was`, the same file as it landed, or
+* nothing where it may. A database that was refused a statement meets that one
+* again, so the statement the first line names has to be the first that changed.
+* The ones before it have run there. The runner compares those with the file,
+* and the `SET` lines among them it runs again, because they set the session
+* the later ones run in.
+*/
+function repairRefused(name, was, now) {
+	const landed = readFrom(name, was);
+	if (typeof landed === "string") return `As it landed, ${landed}. So nobody can tell which of its statements are still the same, and no first line lets it change. Put the file back as it landed.`;
+	const stands = readFrom(name, now);
+	if (typeof stands === "string") return `${stands}. Mend that first, since the statements of the file are compared with those that landed.`;
+	const change = firstChange(landed, stands);
+	if (change === null) return `No statement of ${name} changed, and something around them did. Put the file back as it landed, comments and white space included.`;
+	const { number, said } = change;
+	if (number > landed.statements) return `In ${name} ${said}, after everything that landed. Put the file back as it landed, and write that statement in a new migration.`;
+	const right = `\`${repairLine(number)}\`, with the reason in the place of ${WHY}`;
+	const first = firstLineOf(now);
+	const named = REPAIR_LINE.exec(first)?.[1];
+	if (named === void 0 || first === firstLineOf(was)) return `In ${name} ${said}, and the first line of the file ${named === void 0 ? "does not say from which statement on it changed and why" : "is the one it landed with, which is about an earlier change"}. Put the file back as it landed, comments included, and make the change in a new migration. Only where a database refused statement ${number} does the change belong in this file. Then its first line is ${right}.`;
+	if (Number(named) !== number) return `The first line of ${name} says that it changed from statement ${named} on, and the first change is that ${said}. A database goes on at the statement it refused and never runs the ones before it again, so the first line names the first statement that changed. Where a database refused statement ${number}, that line is ${right}. Where none did, put statement ${number} back as it landed.`;
+	return null;
+}
 // migrator/person.ts
 /** Every text a person reads when a run ends before it is done. */
 const LONGEST_EXCERPT = 200;
@@ -1298,19 +1369,26 @@ function asking(file, statement, text) {
 		text
 	};
 }
-/** `differ` is nothing where no reading from before the unit was kept. */
-function cannotTell(file, unit, differ, isChanged) {
-	const changed = isChanged ? "The file says something else for this statement than it said then, so look for the statement as it was. " : "";
-	const seen = differ === null ? "" : differ.length === 0 ? "No table's definition differs from how it was before. " : `These tables differ from how they were before: ${listOf(differ)}. The column \`before\` of its row in ${RECORD} holds how they were. `;
-	return asking(file, unit.number, `A runner died during ${statementOf(file, unit)}\nIt cannot be told whether that statement happened. ${changed}${seen}Look at the database and compare it with what the statement does. ${twoLines(file, unit)}`);
+/** `differ` is nothing where there is no reading from before the statement to compare with. */
+function seenOf(differ) {
+	if (differ === null) return "";
+	return differ.length === 0 ? "No table's definition differs from how it was before. " : `These tables differ from how they were before: ${listOf(differ)}. The column \`before\` of its row in ${RECORD} holds how they were. `;
+}
+function cannotTell(file, unit, differ) {
+	return asking(file, unit.number, `A runner died during ${statementOf(file, unit)}\nIt cannot be told whether that statement happened. ${seenOf(differ)}Look at the database and compare it with what the statement does. ${twoLines(file, unit)}`);
 }
 function diedTooOften(file, unit, attempts) {
 	return asking(file, unit.number, `The connection was lost ${attempts} times during ${statementOf(file, unit)}\nIt did not happen any of those times, and it may be what ends the connection or the server, so it is not tried again. Read the server's error log first. ${twoLines(file, unit)}`);
 }
+/** What a landed file needs where it changes from `unit` on. */
+function landedSays({ number }) {
+	return `If you change a statement in a file that has landed, the file says so in its first line, with the reason in the place of ${WHY}:\n${repairLine(number)}`;
+}
 /** `refusal` is what MySQL said where it refused a statement in the middle of the block. */
 function halfBlock(file, unit, refusal) {
 	const how = refusal === null ? `A runner died during the locked block that starts with ${statementOf(file, unit)}\nAny number of its statements may have run. ` : `MySQL refused a statement in the middle of the locked block that starts with ${statementOf(file, unit)}\nThe statement was: ${refusal.statement}\nMySQL said: ${refusal.message}\nThe statements before it have run. `;
-	return asking(file, unit.number, `${how}Either undo what ran by hand and then run:\n${byHand.didNotHappen(file.name, unit.number)}\nOr finish the block by hand and then run:\n${byHand.happened(file.name, unit)}\nThen start the runner again.`);
+	const undone = refusal === null ? "Either undo what ran by hand and then run:" : `Either undo what ran by hand, and change the statement in this file, or the data it stumbles over. ${landedSays(unit)}\nThen run:`;
+	return asking(file, unit.number, `${how}${undone}\n${byHand.didNotHappen(file.name, unit.number)}\nOr finish the block by hand and then run:\n${byHand.happened(file.name, unit)}\nThen start the runner again.`);
 }
 /** Why a unit cannot run in a session that has not what it needs, and what a person puts in its place. */
 const LOST = {
@@ -1333,12 +1411,16 @@ function restByHand(file, unit, lost) {
 function sessionGone(file, unit, lost) {
 	return asking(file, unit.number, `The runner cannot run ${statementOf(file, unit)}\n${LOST[lost].why} Everything before statement ${unit.number} has happened. ${restByHand(file, unit, lost)}`);
 }
-/** A runner died in a statement that is not in the file any more. */
-function statementGone(file, statement) {
-	return asking(file, statement, `A runner died during statement ${statement} of ${file.name}, and the file no longer has that statement in that place. Nobody knows whether it happened. Put the statement back in the file as it was and start the runner again, which then finds out by itself. If you know that it did not happen, you can leave it out of the file and run:\n${byHand.didNotHappen(file.name, statement)}\nThen start the runner again.`);
+/** For a file that changed because a database refused a statement in it, once this database has run the old text. */
+function finishByHand(file) {
+	return `leave the file as it is, since putting it back stops that database. Finish the file here by hand, so that this database is what the file makes now, and run:\n${byHand.done(file.name)}`;
+}
+/** A runner died in a statement that the file has no longer, or has with another text. */
+function statementGone(file, statement, differ) {
+	return asking(file, statement, `A runner died during statement ${statement} of ${file.name}, and the file no longer says in that place what it said then. Nobody knows whether it happened. ${seenOf(differ)}Look at the database and compare it with what the statement did as it was.\nIf it did not happen, or you have undone what it did, run:\n${byHand.didNotHappen(file.name, statement)}\nThe runner then goes on with the file as it is now.\nIf it happened, and the file was changed because a database refused a statement in it, ${finishByHand(file)}\nIf the file was changed for any other reason, put the statement back in the file as it was, and the runner finds out by itself.\nThen start the runner again.`);
 }
 function textChanged(file, statement) {
-	return asking(file, statement, `Statement ${statement} of ${file.name} has run on this database with another text than the file has now. Put the statements that have run back in the file as they were. What has to change after they ran goes into a new file. Nothing has to be run on the database.`);
+	return asking(file, statement, `Statement ${statement} of ${file.name} has run on this database with another text than the file has now. There are two ways on.\nIf the file was changed because a database refused a statement in it, ${finishByHand(file)}\nIf it was changed for any other reason, put the statements that have run back in the file as they were. What has to change after they ran goes into a new file, and nothing has to be run on the database.\nThen start the runner again.`);
 }
 function earlierUnfinished(unfinished) {
 	const [file = "", ...more] = unfinished;
@@ -1371,7 +1453,7 @@ function unrecorded(file, unit, holders) {
 	return `Other sessions kept ${RECORD} busy, so it could not be recorded that this has happened: ${statementOf(file, unit)}\n${whoHolds(holders)} End those sessions or wait until they are done, and run:\n${byHand.happened(file.name, unit)}\nThen start the runner again.`;
 }
 function refusedBy(file, unit, message) {
-	return `MySQL refused ${statementOf(file, unit)}\nMySQL said: ${message}\n${unitLeft(unit)} Change the statement in this file, or the data it stumbles over. ${nextRun(file, unit)}`;
+	return `MySQL refused ${statementOf(file, unit)}\nMySQL said: ${message}\n${unitLeft(unit)} Change the statement in this file, or the data it stumbles over. ${landedSays(unit)}\n${nextRun(file, unit)}`;
 }
 // migrator/definition.ts
 function partsOf(createTable) {
@@ -1769,7 +1851,7 @@ var Turn = class {
 		const owed = owes(file, rows);
 		if (owed.is === "done") return void 0;
 		if (owed.is === "changed") return textChanged(file, owed.number);
-		if (owed.is === "missing") return statementGone(file, owed.number);
+		if (owed.is === "missing") return statementGone(file, owed.number, null);
 		if (file.units.some(({ reads }) => reads === "last id")) this.#db.stray();
 		await this.#db.fix();
 		let from = owed.is === "unit" ? owed.unit.number : file.statements + 1;
@@ -1801,7 +1883,8 @@ var Turn = class {
 		if (verdict === "happened") await this.#record.finish(file.name, unit);
 		if (verdict === "cannot tell") {
 			const differ = before === null ? null : differing(before, now);
-			return unit.kind === "block" && unit.hash === hash ? halfBlock(file, unit, null) : cannotTell(file, unit, differ, unit.hash !== hash);
+			if (unit.hash !== hash) return statementGone(file, unit.number, differ);
+			return unit.kind === "block" ? halfBlock(file, unit, null) : cannotTell(file, unit, differ);
 		}
 		return verdict === "did not happen" && attempts >= MOST_ATTEMPTS ? diedTooOften(file, unit, attempts) : verdict;
 	}
@@ -2264,12 +2347,7 @@ async function statusOf(options, pace) {
 async function recordedOf({ connect }, pace) {
 	const db = new Database(await connect(), pace);
 	try {
-		const rows = await rowsOf(db);
-		const isDone = (file) => rows.of(file).some(({ number }) => number === 0);
-		return {
-			finished: rows.files.filter(isDone),
-			unfinished: rows.files.filter((file) => !isDone(file))
-		};
+		return await recordedIn(db);
 	} finally {
 		await db.close();
 	}
@@ -2291,4 +2369,4 @@ async function recorded(options) {
 async function check(options) {
 	return await checkOf(options, PACE);
 }
-export { check, migrate, migrationFile, recorded, status };
+export { check, migrate, migrationFile, recorded, repairRefused, status };

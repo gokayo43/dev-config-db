@@ -4,16 +4,19 @@ import { migrateWith } from "./migrate.ts";
 import type { MigrateOptions } from "./migrate.ts";
 import type { Outcome } from "./outcome.ts";
 import { PACE } from "./pace.ts";
+import type { Recorded } from "./record.ts";
 import { recordedOf, statusOf } from "./status.ts";
-import type { Recorded, RecordedOptions, Status, StatusOptions } from "./status.ts";
+import type { RecordedOptions, Status, StatusOptions } from "./status.ts";
 
 export { migrationFile } from "./file.ts";
 export type { MigrationFile } from "./file.ts";
 export type { AfterEach, CheckOptions, CheckReport, Remark } from "./check.ts";
 export type { MigrateOptions } from "./migrate.ts";
+export { repairRefused } from "./repaired.ts";
 export type { Busy, Event, Holder, NeedsPerson, Outcome, Place, Refused } from "./outcome.ts";
 export type { Earlier } from "./run.ts";
-export type { Recorded, RecordedOptions, Status, StatusOptions } from "./status.ts";
+export type { Recorded } from "./record.ts";
+export type { RecordedOptions, Status, StatusOptions } from "./status.ts";
 
 /** Runs what the files still owe the database, and goes on where an earlier run died. */
 export async function migrate(options: MigrateOptions): Promise<Outcome> {

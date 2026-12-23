@@ -6,15 +6,9 @@ import type { Place } from "./outcome.ts";
 import { owes, requireSameNames, WHOLE_FILE } from "./owed.ts";
 import type { Row } from "./owed.ts";
 import type { Pace } from "./pace.ts";
-import { rowsOf } from "./record.ts";
+import { recordedIn, rowsOf } from "./record.ts";
+import type { Recorded } from "./record.ts";
 import type { Earlier } from "./run.ts";
-
-/** The files a database has rows of, also those the caller does not have. */
-export interface Recorded {
-  readonly finished: readonly string[];
-  /** Files of which something ran, or was about to, and that are not done. */
-  readonly unfinished: readonly string[];
-}
 
 export interface RecordedOptions {
   readonly connect: () => Promise<Connection>;
@@ -121,13 +115,7 @@ export async function statusOf(options: StatusOptions, pace: Pace): Promise<Stat
 export async function recordedOf({ connect }: RecordedOptions, pace: Pace): Promise<Recorded> {
   const db = new Database(await connect(), pace);
   try {
-    const rows = await rowsOf(db);
-    const isDone = (file: string): boolean =>
-      rows.of(file).some(({ number }) => number === WHOLE_FILE);
-    return {
-      finished: rows.files.filter(isDone),
-      unfinished: rows.files.filter((file) => !isDone(file)),
-    };
+    return await recordedIn(db);
   } finally {
     await db.close();
   }

@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
+import { isBuiltin } from "node:module";
 import { join } from "node:path";
 
 import { freePort, pidFileIn, startCommand } from "./app.ts";
-import { entryPoints, ranEntryPoint } from "./entrypoint.ts";
+import { ACTIONS, entryPoints, ranEntryPoint } from "./entrypoint.ts";
 import { materialise } from "./tree.ts";
 
 /**
@@ -97,6 +98,30 @@ test("every entry point in the tree is run by this lane", async () => {
   // ships an entry point nobody ever executed is this test failing rather than
   // a reviewer noticing.
   expect(await entryPoints()).toEqual(Object.keys(CASES).toSorted());
+});
+
+/**
+ * An action runs from a checkout nobody installed anything in, and this suite
+ * runs where everything is. So a gate that came to need a package, by a module
+ * of the migrator that imports `mysql2` for more than its types, would pass
+ * every other case here and end every consumer's step.
+ */
+test("no entry point needs a package, since an action's checkout has none", async () => {
+  for (const main of await entryPoints()) {
+    const built = await Bun.build({
+      entrypoints: [join(ACTIONS, main)],
+      target: "bun",
+      packages: "external",
+    });
+    const text = await built.outputs[0]?.text();
+    const imports = new Bun.Transpiler().scanImports(text ?? "").map(({ path }) => path);
+    const packages = imports.filter((path) => !isBuiltin(path));
+    expect({ main, isBuilt: text !== undefined, packages }).toEqual({
+      main,
+      isBuilt: true,
+      packages: [],
+    });
+  }
 });
 
 for (const [main, setUp] of Object.entries(CASES)) {

@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 
-import { appliedMigrations } from "../.github/actions/db-upgrade/applied-migrations.ts";
+import {
+  appliedMigrations,
+  landedMigrations,
+  type RuleFor,
+} from "../.github/actions/db-upgrade/applied-migrations.ts";
 import { baseLineages } from "../.github/actions/db-upgrade/base-lineage.ts";
 
 import { lineage, type Migration } from "./lineage.ts";
@@ -37,32 +41,50 @@ const LATER: Migration = {
 
 const BASE = lineage("drizzle", THING, FILLED);
 
-/** What the check says of a branch that turns `base` into `branch`. */
-async function problemsOf(base: Tree, branch: Tree, project = "."): Promise<readonly string[]> {
-  const repo = await committed(base, { ...branch, "README.md": "the branch\n" });
-  const root = join(repo.root, project);
-  const rev = await headOf(repo.root, "HEAD^");
+/** The rule of a migrator that never reads a landed file again. */
+const NO_RULE: RuleFor = () => undefined;
+
+/** What the check says of the checkout at `root`. */
+async function answerAt(root: string, rev: string, ruleFor: RuleFor) {
   const { lineages, problems } = await baseLineages(root, rev);
   expect(problems).toEqual([]);
   expect(lineages).toHaveLength(1);
-  return (await appliedMigrations(root, rev, lineages)).problems;
+  const { landed, problems: unreadable } = await landedMigrations(root, rev, lineages);
+  if (unreadable.length > 0) return { repaired: [], problems: unreadable };
+  return await appliedMigrations(root, rev, landed, ruleFor);
+}
+
+/** What it says of a branch that turns `base` into `branch`. */
+async function answerOf(base: Tree, branch: Tree, ruleFor: RuleFor) {
+  const repo = await committed(base, { ...branch, "README.md": "the branch\n" });
+  return await answerAt(repo.root, await headOf(repo.root, "HEAD^"), ruleFor);
+}
+
+async function problemsOf(base: Tree, branch: Tree, project = "."): Promise<readonly string[]> {
+  const repo = await committed(base, { ...branch, "README.md": "the branch\n" });
+  const rev = await headOf(repo.root, "HEAD^");
+  return (await answerAt(join(repo.root, project), rev, NO_RULE)).problems;
 }
 
 /** Each names the wrong check that lets it by. */
 const REWRITES: readonly {
   readonly what: string;
+  /** The landed file is there with another text, which is what a migrator's rule can take. */
+  readonly isChangedFile?: true;
   readonly branch: Tree;
   readonly says: readonly string[];
 }[] = [
   {
     // One that compares the schema, or the statements alone.
     what: "a comment added to a migration",
+    isChangedFile: true,
     branch: lineage("drizzle", THING, { ...FILLED, sql: `-- the first row\n${FILLED.sql}` }),
     says: ["0001_filled.sql is changed"],
   },
   {
     // One that decodes both sides to text before comparing them.
     what: "a byte order mark put before a migration",
+    isChangedFile: true,
     branch: lineage("drizzle", THING, { ...FILLED, sql: `\uFEFF${FILLED.sql}` }),
     says: ["0001_filled.sql is changed"],
   },
@@ -107,6 +129,57 @@ for (const { what, branch, says } of REWRITES) {
   });
 }
 
+/** One that asks the migrator about the whole lineage and stops there where it answers nothing. */
+for (const { what, branch, says } of REWRITES.filter((each) => each.isChangedFile !== true)) {
+  test(`${what} is refused with a migrator that can take any other text`, async () => {
+    const { problems } = await answerOf(BASE, branch, () => () => null);
+
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain(`already has in drizzle: ${says.join("; ")}. A database`);
+  });
+}
+
+test("a changed file is the migrator's own to judge, by its text then and now", async () => {
+  const asked: string[][] = [];
+  const branch = lineage(
+    "drizzle",
+    { ...THING, sql: "SELECT 1;\n" },
+    { ...FILLED, sql: "SELECT 2;\n" },
+    LATER,
+  );
+
+  const answer = await answerOf(BASE, branch, () => (name, was, now) => {
+    asked.push([name, was, now]);
+    return name === "0000_thing.sql" ? "Put it back." : null;
+  });
+
+  expect(asked).toEqual([
+    ["0000_thing.sql", THING.sql, "SELECT 1;\n"],
+    ["0001_filled.sql", FILLED.sql, "SELECT 2;\n"],
+  ]);
+  expect(answer.repaired).toEqual(["drizzle/0001_filled.sql"]);
+  expect(answer.problems).toHaveLength(1);
+  expect(answer.problems[0]).toContain("this branch changes drizzle/0000_thing.sql, which");
+  expect(answer.problems[0]).toEndWith("already has. Put it back.");
+});
+
+/** One that lets a lineage have a rule rather than a migration. */
+test("a changed file without a rule is refused beside one whose rule can take it", async () => {
+  const branch = lineage(
+    "drizzle",
+    { ...THING, sql: "SELECT 1;\n" },
+    { ...FILLED, sql: "SELECT 2;\n" },
+  );
+
+  const { repaired, problems } = await answerOf(BASE, branch, ({ tag }) =>
+    tag === FILLED.tag ? () => null : undefined,
+  );
+
+  expect(repaired).toEqual(["drizzle/0001_filled.sql"]);
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toContain("already has in drizzle: 0000_thing.sql is changed. A database");
+});
+
 /** A run that stopped at the first would cost its author a run per migration. */
 test("every rewritten migration is named in one run", async () => {
   const problems = await problemsOf(
@@ -145,10 +218,9 @@ test("a rewrite in a folder whose name git would read as a pattern is refused", 
 test("a rewrite the checkout has and no commit does is refused", async () => {
   const repo = await committed(BASE, { ...BASE, "README.md": "the branch\n" });
   const rev = await headOf(repo.root, "HEAD^");
-  const { lineages } = await baseLineages(repo.root, rev);
   await Bun.write(join(repo.root, "drizzle/0001_filled.sql"), "SELECT 1;\n");
 
-  const { problems } = await appliedMigrations(repo.root, rev, lineages);
+  const { problems } = await answerAt(repo.root, rev, NO_RULE);
 
   expect(problems).toHaveLength(1);
   expect(problems[0]).toContain("0001_filled.sql is changed");

@@ -1,18 +1,12 @@
+import { repairRefused } from "../../../migrator/repaired.ts";
 import { relay, type Verdict } from "../_lib/annotations.ts";
-import {
-  connection,
-  databaseIn,
-  dumpClientIn,
-  dumpOf,
-  JOURNAL,
-  migrate,
-  rowsFrom,
-} from "../db-replay/database.ts";
+import { connection, databaseIn, dumpClientIn, dumpOf, migrate } from "../db-replay/database.ts";
 import { compare, type Dump, DUMP, schemaFrom } from "../db-replay/schema.ts";
 
-import { appliedMigrations } from "./applied-migrations.ts";
-import { type BaseLineage, baseLineages, onTheBaseLineage } from "./base-lineage.ts";
-import { baseRevision, type Event } from "./repo.ts";
+import { appliedMigrations, landedMigrations } from "./applied-migrations.ts";
+import { type BaseLineage, baseLineages, JOURNAL_FILE, onTheBaseLineage } from "./base-lineage.ts";
+import { isRunHere, notRun, type Ran, ranIn } from "./ran.ts";
+import { baseRevision, type Event, repoFiles } from "./repo.ts";
 
 /**
  * One property, and it is the one the replay gate cannot reach: **a database
@@ -29,7 +23,10 @@ import { baseRevision, type Event } from "./repo.ts";
  * and not in the fourth.
  *
  * Such an edit is refused as an edit first, by `applied-migrations.ts`, since
- * one that moves rows alone leaves the two schemas equal.
+ * one that moves rows alone leaves the two schemas equal. The one edit that
+ * passes there is a repair the repo's own migrator can take, whose rule is
+ * `migrator/repaired.ts`. Which migrator a program has is read off the database
+ * its base ref was replayed into, so the files are compared after that replay.
  *
  * This is dev-config's upgrade-path gate for the products this repo serves.
  * Their `check.yml` stopped demanding it of a consumer that passes
@@ -118,43 +115,6 @@ async function inScratchDatabase<T>(
   }
 }
 
-/**
- * The clocks a database records as applied, or `undefined` where there is no
- * journal to read.
- *
- * **One journal per database here, which is where this parts company with
- * dev-config's.** Their Postgres migrator puts `__drizzle_migrations` in a
- * schema of its own, so a repo with two lineages has two journal tables and
- * each vouches for one lineage. The MySQL family has no schema layer — the
- * schema is the database — so drizzle's migrator keeps one table, unqualified,
- * and two lineages migrated into one database share one high-water mark. That
- * is drizzle's shape rather than this gate's choice, and it costs the check
- * below its ability to say WHICH lineage a missing clock belongs to when a repo
- * has several; it still says that one is missing.
- *
- * `undefined` rather than an empty set when the table is absent, because the
- * two mean opposite things: no table is a migrator that keeps no journal — the
- * re-runnable kind, which the replay gate's second pass is what grades — and an
- * empty table is a journalled migrator that recorded applying nothing.
- */
-async function appliedClocks(url: string): Promise<Set<number> | undefined> {
-  const database = databaseIn(url);
-  const present = await rowsFrom(
-    url,
-    "select table_name as name from information_schema.tables where table_schema = ? and table_name = ?",
-    [database, JOURNAL],
-  );
-  if (present.length === 0) return undefined;
-
-  const rows = await rowsFrom(url, `select created_at as clock from \`${JOURNAL}\``, []);
-  const clocks = new Set<number>();
-  for (const row of rows) {
-    const clock = Number(row["clock"]);
-    if (Number.isFinite(clock)) clocks.add(clock);
-  }
-  return clocks;
-}
-
 /** The schema as the server's own client renders it, with what is not schema taken out. */
 async function schemaOf(url: string, image: string, client: string, of: string): Promise<Dump> {
   return schemaFrom(of, await dumpOf(url, image, client, DUMP));
@@ -164,49 +124,58 @@ const CONVERGES =
   "upgrade: a database built from the base ref and migrated by this branch reaches the schema a fresh one gets";
 
 /**
- * What the base ref's migrations built, and then what this branch's do to it.
+ * What the base ref's migrations built in `scratch`, and what the database says
+ * of them.
  *
- * The base phase runs *this branch's* `db:migrate` over the base ref's files,
- * which is the only migrator there is — so what it applied is read back out of
- * the journal rather than assumed. A lineage the base ref carried that the
- * branch's script no longer names would otherwise be missing from both halves
- * and compare equal, while a database deployed from the base ref keeps
- * everything that lineage built.
+ * It runs *this branch's* `db:migrate` over the base ref's files, which is the
+ * only migrator there is — so what it applied is read back rather than assumed.
+ * A lineage the base ref carried that the branch's script no longer names would
+ * otherwise be missing from both halves and compare equal, while a database
+ * deployed from the base ref keeps everything that lineage built.
  */
-async function upgraded(
+async function replayed(
   { root }: Upgrade,
-  rev: string,
+  from: string,
   lineages: readonly BaseLineage[],
-  named: readonly { readonly dir: string; readonly clocks: readonly number[] }[],
   scratch: string,
-): Promise<string[]> {
-  const from = rev.slice(0, 7);
-  const applied = await onTheBaseLineage(root, lineages, async () => {
+): Promise<Ran> {
+  return await onTheBaseLineage(root, lineages, async () => {
     await migrate(
       root,
       scratch,
       `bun run db:migrate failed replaying ${from}'s migrations into ${databaseIn(scratch)} — every lineage directory was rolled back to what ${from} carried, so the statement the output above names is that commit's rather than this branch's`,
     );
-    return await appliedClocks(scratch);
+    return await ranIn(scratch);
   });
+}
 
-  const unapplied =
-    applied === undefined
-      ? []
-      : named
-          .filter(({ clocks }) => !clocks.every((clock) => applied.has(clock)))
-          .map(
-            ({ dir }) =>
-              `${from} carries the migration lineage ${dir}, and replaying it left the journal without every migration that lineage names — this branch's db:migrate does not run all of it. A database deployed from ${from} keeps everything that lineage built, so a schema comparison that skipped it on both sides would compare equal and say nothing.`,
-          );
-  if (unapplied.length > 0) return unapplied;
+/** Why the two schemas may differ, by what ran the migrations and which landed ones the branch repaired. */
+function whyApart({ files: onRecord }: Ran, repaired: readonly string[]): string {
+  if (onRecord === undefined) {
+    return "The migrations that have run are as they were, so it is a new one that a deployed database passes over or runs elsewhere in the order: a migrator that goes by the newest clock skips an entry whose `when` is not later than it. Give the new migration the newest `when`, unless a deployed database has run it already.";
+  }
+  const order =
+    "This repo's migrator runs files in the order the program hands them over, and a deployed database has run the landed ones already. So the new file belongs last, in the journal too.";
+  if (repaired.length === 0) {
+    return `The migrations that have run are as they were, so it is a new one that runs elsewhere in the order on a deployed database. ${order}`;
+  }
+  const files = repaired.join(", ");
+  return `This branch repairs ${files}, and a database that finished ${repaired.length === 1 ? "that file" : "one of those files"} before the repair keeps what it made then. Write the repair so that it leaves the same tables, columns, indexes and constraints under the same names, and change what they are in a new migration of this same pull request, which then runs on both. Where that cannot be done, set \`upgrade-gate: false\` in this pull request and put it back as soon as it has landed, as docs/gates/db-upgrade.md says. Where this branch also adds a migration, that can be the cause as well. ${order}`;
+}
 
-  await migrate(
-    root,
-    scratch,
-    `bun run db:migrate failed applying this branch's migrations onto ${databaseIn(scratch)}, a database built from ${from} — the output above names the statement; it applies to a database built from empty and not to one ${from} had already migrated`,
-  );
-  return [];
+/**
+ * What is wrong with a base ref that carries no journal, which is how this gate
+ * finds the migrations that have landed. A program on this repo's migrator needs
+ * none to run, so it can have files that landed and that nothing here names. One
+ * whose journal arrives with this branch passes, as a first lineage does.
+ */
+async function unnamed({ root, url }: Upgrade, from: string): Promise<string[]> {
+  const { files = new Set<string>() } = await ranIn(url);
+  if (files.size === 0) return [];
+  if ((await repoFiles(root, [JOURNAL_FILE, `*/${JOURNAL_FILE}`])).length > 0) return [];
+  return [
+    `neither ${from} nor this branch has a migration journal, and the database built from empty has finished ${[...files].join(", ")}. This gate finds the migrations that have landed by the journal beside them, so without one it checks nothing. Add \`${JOURNAL_FILE}\` to the folder of the migrations, with every file in the order it runs, as docs/gates/db-upgrade.md shows.`,
+  ];
 }
 
 export async function upgradeGate(asked: Upgrade): Promise<Verdict> {
@@ -244,42 +213,53 @@ export async function upgradeGate(asked: Upgrade): Promise<Verdict> {
     };
   }
   const rev = base.rev;
+  const from = rev.slice(0, 7);
 
   const { lineages, problems } = await baseLineages(root, rev);
   if (problems.length > 0) return { problems };
   if (lineages.length === 0) {
+    const unchecked = await unnamed(asked, from);
+    if (unchecked.length > 0) return { problems: unchecked };
     return {
-      note: `upgrade: ${rev.slice(0, 7)} carries no migration lineage, so there is no deployed schema to upgrade from`,
+      note: `upgrade: ${from} carries no migration lineage, so there is no deployed schema to upgrade from`,
       problems: [],
     };
   }
 
-  const { named, problems: rewritten } = await appliedMigrations(root, rev, lineages);
-  if (rewritten.length > 0) return { problems: rewritten };
+  const { landed, problems: unreadable } = await landedMigrations(root, rev, lineages);
+  if (unreadable.length > 0) return { problems: unreadable };
 
-  const scratchName = scratchIn(root);
-  return await inScratchDatabase(url, scratchName, async (scratch) => {
-    const unapplied = await upgraded(asked, rev, lineages, named, scratch);
+  return await inScratchDatabase(url, scratchIn(root), async (scratch) => {
+    const ran = await replayed(asked, from, lineages, scratch);
+
+    const { repaired, problems: rewritten } = await appliedMigrations(
+      root,
+      rev,
+      landed,
+      (migration) => (isRunHere(ran, migration) ? repairRefused : undefined),
+    );
+    if (rewritten.length > 0) return { problems: rewritten };
+    const unapplied = notRun(from, landed, ran);
     if (unapplied.length > 0) return { problems: unapplied };
 
-    const reached = await schemaOf(
+    await migrate(
+      root,
       scratch,
-      image,
-      client,
-      `the schema upgraded from ${rev.slice(0, 7)}`,
+      `bun run db:migrate failed applying this branch's migrations onto ${databaseIn(scratch)}, a database built from ${from} — the output above names the statement; it applies to a database built from empty and not to one ${from} had already migrated`,
     );
+    const reached = await schemaOf(scratch, image, client, `the schema upgraded from ${from}`);
     // Written out as it is taken rather than after a comparison that may never
     // happen: the dump a run never got to compare is exactly the evidence
     // somebody wants.
     await Bun.write(evidence, `${reached.units.join("\n")}\n`);
 
     const fresh = await schemaOf(url, image, client, "the schema built from empty");
-    const changed = compare(fresh, reached);
-    if (changed === undefined) return { note: CONVERGES, problems: [] };
+    const apart = compare(fresh, reached);
+    if (apart === undefined) return { note: CONVERGES, problems: [] };
     return {
-      log: changed.lines.join("\n"),
+      log: apart.lines.join("\n"),
       problems: [
-        `a database built from ${rev.slice(0, 7)} and migrated by this branch does not reach the schema a fresh database gets — ${changed.headline}. The migrations that have run are as they were, so it is a new one that a deployed database passes over or runs elsewhere in the order: a migrator that goes by the newest clock skips an entry whose \`when\` is not later than it. Give the new migration the newest \`when\`, unless a deployed database has run it already.`,
+        `a database built from ${from} and migrated by this branch does not reach the schema a fresh database gets — ${apart.headline}. ${whyApart(ran, repaired)}`,
       ],
     };
   });

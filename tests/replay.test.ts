@@ -6,7 +6,14 @@ import { textAt } from "../.github/actions/_lib/foreign.ts";
 import { replayGate } from "../.github/actions/db-replay/replay.ts";
 
 import { lineage, migratesFrom, type Migration, scripted } from "./lineage.ts";
-import { DEFAULT as MARIADB, PRODUCTS, type Product, emptyDatabase, query } from "./servers.ts";
+import {
+  DEFAULT as MARIADB,
+  MYSQL,
+  PRODUCTS,
+  type Product,
+  emptyDatabase,
+  query,
+} from "./servers.ts";
 import { serviceImages } from "./workflow.ts";
 import { materialise, type Tree, without } from "./tree.ts";
 
@@ -31,6 +38,7 @@ import { materialise, type Tree, without } from "./tree.ts";
 
 const JOURNALLED = join(import.meta.dir, "journalled-migrator.ts");
 const REPLAYING = join(import.meta.dir, "replaying-migrator.ts");
+const RECORDING = join(import.meta.dir, "recording-migrator.ts");
 
 /**
  * An image with no dump client in it, taken from the one image this repo still
@@ -420,4 +428,20 @@ test("consuming a sequence value is not a schema change, on the product that has
 
   expect(verdict.problems).toEqual([]);
   expect(verdict.note).toContain("replaying them leaves it identical");
+}, 60_000);
+
+/**
+ * This repo's own migrator makes its table on every database, also with no file
+ * to run, so a gate that leaves out drizzle's alone takes that table for a
+ * schema. On MySQL alone, since that migrator refuses MariaDB.
+ */
+test("a program on this repo's migrator that has no files is refused, record and all", async () => {
+  const { verdict, url } = await ran(MYSQL, {
+    ...migratesFrom(RECORDING, "drizzle"),
+    ...lineage("drizzle"),
+  });
+
+  expect(verdict.problems).toHaveLength(1);
+  expect(verdict.problems[0]).toContain("no schema in it");
+  expect(await names(url)).toEqual(["migration_statement"]);
 }, 60_000);
