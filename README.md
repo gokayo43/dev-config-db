@@ -47,8 +47,8 @@ Every job that runs on a runner of its own, `refusals` and `database` in
 `static` calls, runs where the caller's `runner` input says, read the way
 dev-config's jobs read it, so a run never puts the database job on one machine
 and the static gate on another. A caller that passes no `runner` runs on the
-fleet's own runners, the two labels `self-hosted` and `linux`, and so does this
-repo's own `ci.yml`. **A consumer needs a runner carrying what it asked for.**
+fleet's own runners, the two labels `self-hosted` and `linux`. This repo's own
+`ci.yml` names GitHub's. **A consumer needs a runner carrying what it asked for.**
 Without one its jobs queue and GitHub cancels them 24 hours later, so what a
 consumer sees is a run that never started rather than one that failed naming the
 reason. dev-config's README,
