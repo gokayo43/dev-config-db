@@ -227,7 +227,6 @@ Everything the database job leaves in the runner is uploaded as the artifact
 | `replay-again.schema`       | the second replay's, the other of the two                                                                            |
 | `upgraded-from-base.schema` | the schema the upgrade path reached, where the caller asked for it — [db-upgrade.md](db-upgrade.md)                  |
 | `server.log`                | what the app said while all of this happened — copied while the process still holds it open, so the tail may be torn |
-| `database-server.log`       | what the database server said, read just before the job removes it — [db-server.md](db-server.md)                    |
 
 It runs under `always()` rather than `!cancelled()`, and the difference is the
 whole point of having it: the runner marks a job cancelled when it hits its own
