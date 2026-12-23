@@ -30,7 +30,7 @@
     "prepare": "lefthook install || true"
   },
   "devDependencies": {
-    "@gokayo43/dev-config": "github:gokayo43/dev-config#fda2f53b0eeeabf9b98be4d471caaf6d9612df44",
+    "@gokayo43/dev-config": "github:gokayo43/dev-config#1548df1052fe65c23ce9492735e339e83a95f31f",
     "@types/bun": "1.4.2",
     "drizzle-orm": "0.45.2",
     "fast-check": "4.10.2",

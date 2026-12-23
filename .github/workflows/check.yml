@@ -190,7 +190,7 @@ permissions:
 
 jobs:
   static:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@fda2f53b0eeeabf9b98be4d471caaf6d9612df44 # v0.88.1
+    uses: gokayo43/dev-config/.github/workflows/check.yml@1548df1052fe65c23ce9492735e339e83a95f31f # v0.90.0
     with:
       build: ${{ inputs.build }}
       build-cache: ${{ inputs['build-cache'] }}
