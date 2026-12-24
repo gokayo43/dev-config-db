@@ -183,9 +183,10 @@ export function gaveUp(
   holders: readonly Holder[] | null,
 ): string {
   const kept = tables.length === 0 ? "a table" : listOf(tables);
-  // Nobody could look, so it may as well be a table MySQL locks beside the ones that are named.
+  // Nobody was seen, so it may as well be a table MySQL locks beside the ones that are named.
+  const isUnseen = holders === null || holders.length === 0;
   const tied =
-    holders === null && unit.kind === "structure" ? ", or a table a foreign key ties to it," : "";
+    isUnseen && unit.kind === "structure" ? ", or a table a foreign key ties to it," : "";
   return `Other sessions kept ${kept}${tied} busy, so MySQL refused ${statementOf(file, unit)}\n${whoHolds(holders)} ${unitLeft(unit)} End those sessions or wait until they are done. ${nextRun(file, unit)}`;
 }
 

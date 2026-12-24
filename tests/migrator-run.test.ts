@@ -383,10 +383,11 @@ describe("a busy table", () => {
   ])[] = [
     ["reads it", READS, "SELECT * FROM child", ADDS],
     ["locked it by name", ["LOCK TABLES t READ"], "SELECT * FROM child", ADDS],
+    ["has it open outside a transaction", ["HANDLER t OPEN"], "SELECT * FROM child", ADDS],
     [
       "reads it where the statement names only its child",
       READS,
-      "SELECT 1",
+      "SELECT * FROM migration_statement",
       "ALTER TABLE child DROP FOREIGN KEY f",
     ],
   ];
@@ -394,18 +395,20 @@ describe("a busy table", () => {
     // Kills an answer with everyone who has a table open that a foreign key ties to the statement's.
     test(`names the session that ${who}, and none that came after the statement`, async () => {
       await using database = await slice(T, CHILD);
+      const ran = file("0.sql", "ALTER TABLE child ADD COLUMN c int");
+      expect(await migrated(database, [ran])).toEqual({ kind: "up-to-date" });
       await using holder = await visitor(database, ...holding);
       await using _beside = await visitor(database, "START TRANSACTION", beside);
-      await using later = await visitor(database);
+      // Its transaction is older than the statement, and only its question about the table is not.
+      await using later = await visitor(database, "START TRANSACTION", "SELECT 1");
       const connect = through(database.connectAsAdmin, async (sql, ask) => {
         if (!sql.includes("metadata_locks")) return await ask();
-        await later.ask("START TRANSACTION");
         await later.ask("SELECT * FROM t");
         const answer = await ask();
         await later.ask("COMMIT");
         return answer;
       });
-      const ended = await migrated(database, [file("1.sql", statement)], {
+      const ended = await migrated(database, [ran, file("1.sql", statement)], {
         connect,
         pace: { ...quick(), patience: 1 },
       });

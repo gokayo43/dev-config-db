@@ -401,8 +401,8 @@ class Turn {
 
   /**
    * The tables a unit waited for and who has them open. Those it names come first: MySQL also
-   * locks some that a foreign key ties to them, and one of those stood in the way only where
-   * nobody has a named one open.
+   * locks some that a foreign key ties to them, and does not say which it waited for. Who has
+   * one of those open is told where nobody has a named one open.
    */
   async #heldFor(unit: Unit): Promise<Held> {
     const words = new Set(tokensOf(unit.text).map(nameIn));
@@ -421,18 +421,24 @@ class Turn {
   }
 }
 
+/** Whether the statement `held` was asked in began after the refused one, among those MySQL still knows. */
+const askedLater = (seen: "current" | "history"): string =>
+  `EXISTS (SELECT 1 FROM performance_schema.events_statements_${seen} AS asked
+           WHERE asked.thread_id = held.owner_thread_id AND asked.event_id <= held.owner_event_id
+             AND asked.timer_start > refusal.began)`;
+
 /**
  * Who has one of `tables` open since before the statement that was just refused began to wait.
- * Whoever came later stood behind that statement, and is named by nobody: on a busy table that
- * is the program itself. MySQL's own clock tells the two apart. The two kinds of lock that
- * `LOCK TABLES` alone takes belong to no transaction, and always count.
+ * Whoever asked for it later stood behind that statement, and is named by nobody: on a busy
+ * table that is the program itself. MySQL's own clock tells the two apart, by the statement a
+ * lock was asked in. One that MySQL no longer remembers is old. A session that only reads the
+ * record holds up no write to it, and nobody else.
  */
 async function holdersOf(
   db: Database,
   tables: readonly string[],
   waitSeconds: number,
 ): Promise<readonly Holder[] | null> {
-  const ofItsThread = "work.thread_id = held.owner_thread_id AND work.timer_start <= refusal.began";
   try {
     const rows = await db.rows(
       `WITH refusal AS (
@@ -448,12 +454,10 @@ async function holdersOf(
        WHERE held.object_type = 'TABLE' AND held.object_schema = DATABASE()
          AND held.lock_status = 'GRANTED' AND thread.processlist_id <> CONNECTION_ID()
          AND held.object_name IN (${marks(tables.length)})
-         AND (held.lock_type IN ('SHARED_READ_ONLY', 'SHARED_NO_READ_WRITE')
-           OR EXISTS (SELECT 1 FROM performance_schema.events_transactions_current AS work
-             WHERE ${ofItsThread} AND work.state = 'ACTIVE')
-           OR EXISTS (SELECT 1 FROM performance_schema.events_statements_current AS work
-             WHERE ${ofItsThread} AND work.end_event_id IS NULL))`,
-      [waitSeconds * PICOSECONDS, ...BUSY, ...tables],
+         AND NOT (held.object_name = ? AND held.lock_type = 'SHARED_READ')
+         AND NOT ${askedLater("current")}
+         AND NOT ${askedLater("history")}`,
+      [waitSeconds * PICOSECONDS, ...BUSY, ...tables, RECORD],
     );
     return rows.map((row) => ({
       table: textIn(row, "held_table"),
