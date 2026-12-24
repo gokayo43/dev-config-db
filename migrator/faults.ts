@@ -22,11 +22,13 @@ const GONE = new Set([
   1159, // a read from the client timed out
   1161, // a write to the client timed out
   1203, // too many connections of this user
+  1226, // too many of what this user may have, connections among them
   3169, // the session was killed
   4031, // the session was idle too long
 ]);
 
-const BUSY = new Set([
+/** What MySQL answers where somebody else held what the statement needed. */
+export const BUSY: ReadonlySet<number> = new Set([
   1205, // waited too long for a lock, also at the end of a finished copy of a table
   1213, // chosen to end a deadlock
   1799, // the changes others made during the copy no longer fit their log, so the copy is thrown away

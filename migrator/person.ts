@@ -182,7 +182,12 @@ export function gaveUp(
   tables: readonly string[],
   holders: readonly Holder[] | null,
 ): string {
-  return `Other sessions kept ${tables.length === 0 ? "a table" : listOf(tables)} busy, so MySQL refused ${statementOf(file, unit)}\n${whoHolds(holders)} ${unitLeft(unit)} End those sessions or wait until they are done. ${nextRun(file, unit)}`;
+  const kept = tables.length === 0 ? "a table" : listOf(tables);
+  // Nobody was seen, so it may as well be a table MySQL locks beside the ones that are named.
+  const isUnseen = holders === null || holders.length === 0;
+  const tied =
+    isUnseen && unit.kind === "structure" ? ", or a table a foreign key ties to it," : "";
+  return `Other sessions kept ${kept}${tied} busy, so MySQL refused ${statementOf(file, unit)}\n${whoHolds(holders)} ${unitLeft(unit)} End those sessions or wait until they are done. ${nextRun(file, unit)}`;
 }
 
 /** The statement has happened, and its row could not be marked finished. */
