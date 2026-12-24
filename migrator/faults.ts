@@ -22,6 +22,7 @@ const GONE = new Set([
   1159, // a read from the client timed out
   1161, // a write to the client timed out
   1203, // too many connections of this user
+  1226, // too many of what this user may have, connections among them
   3169, // the session was killed
   4031, // the session was idle too long
 ]);

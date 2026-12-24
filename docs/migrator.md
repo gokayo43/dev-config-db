@@ -134,7 +134,11 @@ if (outcome.kind !== "up-to-date") {
   until the next event. A `waiting` for a busy table carries `holders`, so
   whoever watches can act before the 15 minutes are over. They are the sessions
   that had the table open before the statement began to wait, and not those that
-  queued behind it. Reading them takes `SELECT` on `performance_schema`; a
+  queued behind it. Two of those can be among them all the same: one that asked
+  for the table while the statement still copied it, and one that has run ten
+  statements since, which is as far back as MySQL remembers. A session that
+  locked the whole server with `FLUSH TABLES WITH READ LOCK`, as a backup may, is
+  named with `every table`. Reading them takes `SELECT` on `performance_schema`; a
   database user without that gets `null`.
 - **`signal`** ends a run between two statements and in every wait, never during
   a statement.

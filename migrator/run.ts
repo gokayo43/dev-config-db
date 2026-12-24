@@ -415,11 +415,14 @@ class Turn {
       this.#job.pace.waitSeconds,
     );
     if (holders === null || holders.length === 0) return { tables: named, holders };
-    const first = holders.filter(({ table }) => own.includes(table));
+    const first = holders.filter(({ table }) => table === EVERY_TABLE || own.includes(table));
     const shown = first.length > 0 ? first : holders;
     return { tables: [...new Set(shown.map(({ table }) => table))], holders: shown };
   }
 }
+
+/** What a session holds that locked the whole server, in the place of a table's name. */
+const EVERY_TABLE = "every table";
 
 /** Whether the statement `held` was asked in began after the refused one, among those MySQL still knows. */
 const askedLater = (seen: "current" | "history"): string =>
@@ -432,7 +435,8 @@ const askedLater = (seen: "current" | "history"): string =>
  * Whoever asked for it later stood behind that statement, and is named by nobody: on a busy
  * table that is the program itself. MySQL's own clock tells the two apart, by the statement a
  * lock was asked in. One that MySQL no longer remembers is old. A session that only reads the
- * record holds up no write to it, and nobody else.
+ * record holds up no write to it, and nobody else. Whoever locked the whole server with
+ * FLUSH TABLES WITH READ LOCK, as a backup may, holds every table.
  */
 async function holdersOf(
   db: Database,
@@ -446,18 +450,19 @@ async function holdersOf(
          FROM performance_schema.events_statements_history
          WHERE thread_id = PS_CURRENT_THREAD_ID() AND mysql_errno IN (${marks(BUSY.size)})
        )
-       SELECT DISTINCT held.object_name AS held_table, thread.processlist_id AS connection_id,
+       SELECT DISTINCT COALESCE(held.object_name, ?) AS held_table, thread.processlist_id AS connection_id,
          COALESCE(thread.processlist_user, '') AS user_name,
          COALESCE(thread.processlist_host, '') AS host_name
        FROM refusal JOIN performance_schema.metadata_locks AS held
        JOIN performance_schema.threads AS thread ON thread.thread_id = held.owner_thread_id
-       WHERE held.object_type = 'TABLE' AND held.object_schema = DATABASE()
-         AND held.lock_status = 'GRANTED' AND thread.processlist_id <> CONNECTION_ID()
-         AND held.object_name IN (${marks(tables.length)})
-         AND NOT (held.object_name = ? AND held.lock_type = 'SHARED_READ')
+       WHERE held.lock_status = 'GRANTED' AND thread.processlist_id <> CONNECTION_ID()
+         AND (held.object_type = 'GLOBAL' AND held.lock_type = 'SHARED'
+           OR held.object_type = 'TABLE' AND held.object_schema = DATABASE()
+             AND held.object_name IN (${marks(tables.length)})
+             AND NOT (held.object_name = ? AND held.lock_type = 'SHARED_READ'))
          AND NOT ${askedLater("current")}
          AND NOT ${askedLater("history")}`,
-      [waitSeconds * PICOSECONDS, ...BUSY, ...tables, RECORD],
+      [waitSeconds * PICOSECONDS, ...BUSY, EVERY_TABLE, ...tables, RECORD],
     );
     return rows.map((row) => ({
       table: textIn(row, "held_table"),

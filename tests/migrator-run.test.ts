@@ -420,6 +420,26 @@ describe("a busy table", () => {
     }, 60_000);
   }
 
+  const FLUSHED = [
+    ["t", "FLUSH TABLES t WITH READ LOCK"],
+    ["every table", "FLUSH TABLES WITH READ LOCK"],
+  ] as const;
+  for (const [table, lock] of FLUSHED) {
+    // Kills an answer that looks for the transactions on a table alone, and says that nobody holds it.
+    test(`names the session that holds ${table} since ${lock}`, async () => {
+      await using database = await slice(T);
+      const ran = file("0.sql", ONE_MORE);
+      expect(await migrated(database, [ran])).toEqual({ kind: "up-to-date" });
+      const { connectAsAdmin: connect } = database;
+      await using holder = await visitor({ ...database, connect }, lock);
+      const files = [ran, file("1.sql", ADDS)];
+      const pace = { ...quick(), patience: 1 };
+      const ended = await migrated(database, files, { connect, pace });
+      const holders = [{ table, connection: holder.id }];
+      expect(ended).toMatchObject({ kind: "busy", tables: [table], holders });
+    }, 60_000);
+  }
+
   test("is named without its holders where the user may not read who they are", async () => {
     await using database = await slice(T);
     await using _reader = await visitor(database, "START TRANSACTION", "SELECT * FROM t");
