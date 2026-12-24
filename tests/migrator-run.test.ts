@@ -371,6 +371,52 @@ describe("a busy table", () => {
     }, 60_000);
   }
 
+  const CHILD =
+    "CREATE TABLE child (id int NOT NULL, t int NOT NULL, PRIMARY KEY (id), CONSTRAINT f FOREIGN KEY (t) REFERENCES t (id))";
+  const ADDS = "ALTER TABLE t ADD COLUMN c int";
+  const READS = ["START TRANSACTION", "SELECT * FROM t"];
+  const HELD: readonly (readonly [
+    who: string,
+    holding: readonly string[],
+    beside: string,
+    statement: string,
+  ])[] = [
+    ["reads it", READS, "SELECT * FROM child", ADDS],
+    ["locked it by name", ["LOCK TABLES t READ"], "SELECT * FROM child", ADDS],
+    [
+      "reads it where the statement names only its child",
+      READS,
+      "SELECT 1",
+      "ALTER TABLE child DROP FOREIGN KEY f",
+    ],
+  ];
+  for (const [who, holding, beside, statement] of HELD) {
+    // Kills an answer with everyone who has a table open that a foreign key ties to the statement's.
+    test(`names the session that ${who}, and none that came after the statement`, async () => {
+      await using database = await slice(T, CHILD);
+      await using holder = await visitor(database, ...holding);
+      await using _beside = await visitor(database, "START TRANSACTION", beside);
+      await using later = await visitor(database);
+      const connect = through(database.connectAsAdmin, async (sql, ask) => {
+        if (!sql.includes("metadata_locks")) return await ask();
+        await later.ask("START TRANSACTION");
+        await later.ask("SELECT * FROM t");
+        const answer = await ask();
+        await later.ask("COMMIT");
+        return answer;
+      });
+      const ended = await migrated(database, [file("1.sql", statement)], {
+        connect,
+        pace: { ...quick(), patience: 1 },
+      });
+      expect(ended).toMatchObject({
+        kind: "busy",
+        tables: ["t"],
+        holders: [{ table: "t", connection: holder.id, user: PROGRAM }],
+      });
+    }, 60_000);
+  }
+
   test("is named without its holders where the user may not read who they are", async () => {
     await using database = await slice(T);
     await using _reader = await visitor(database, "START TRANSACTION", "SELECT * FROM t");
