@@ -424,8 +424,8 @@ class Turn {
 /**
  * Who has one of `tables` open since before the statement that was just refused began to wait.
  * Whoever came later stood behind that statement, and is named by nobody: on a busy table that
- * is the program itself. MySQL's own clock tells the two apart. A lock of `LOCK TABLES` belongs
- * to no transaction, and always counts.
+ * is the program itself. MySQL's own clock tells the two apart. The two kinds of lock that
+ * `LOCK TABLES` alone takes belong to no transaction, and always count.
  */
 async function holdersOf(
   db: Database,
@@ -448,7 +448,7 @@ async function holdersOf(
        WHERE held.object_type = 'TABLE' AND held.object_schema = DATABASE()
          AND held.lock_status = 'GRANTED' AND thread.processlist_id <> CONNECTION_ID()
          AND held.object_name IN (${marks(tables.length)})
-         AND (held.lock_duration = 'EXPLICIT'
+         AND (held.lock_type IN ('SHARED_READ_ONLY', 'SHARED_NO_READ_WRITE')
            OR EXISTS (SELECT 1 FROM performance_schema.events_transactions_current AS work
              WHERE ${ofItsThread} AND work.state = 'ACTIVE')
            OR EXISTS (SELECT 1 FROM performance_schema.events_statements_current AS work
