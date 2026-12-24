@@ -131,9 +131,11 @@ if (outcome.kind !== "up-to-date") {
 - **`tell`** hears what the runner is waiting for, which statement it runs and
   which file it finished. `running` is told before every try, so also after each
   wait and each lost connection: once it is told, the statement may be at work
-  until the next event. A `waiting` for a busy table carries `holders`, the
-  sessions that have it open, or `null` where the database user may not read
-  that, so whoever watches can act before the 15 minutes are over.
+  until the next event. A `waiting` for a busy table carries `holders`, so
+  whoever watches can act before the 15 minutes are over. They are the sessions
+  that had the table open before the statement began to wait, and not those that
+  queued behind it. Reading them takes `SELECT` on `performance_schema`; a
+  database user without that gets `null`.
 - **`signal`** ends a run between two statements and in every wait, never during
   a statement.
 

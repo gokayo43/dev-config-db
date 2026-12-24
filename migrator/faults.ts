@@ -26,7 +26,8 @@ const GONE = new Set([
   4031, // the session was idle too long
 ]);
 
-const BUSY = new Set([
+/** What MySQL answers where somebody else held what the statement needed. */
+export const BUSY: ReadonlySet<number> = new Set([
   1205, // waited too long for a lock, also at the end of a finished copy of a table
   1213, // chosen to end a deadlock
   1799, // the changes others made during the copy no longer fit their log, so the copy is thrown away

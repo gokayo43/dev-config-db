@@ -1,7 +1,7 @@
 import type { Connection } from "mysql2/promise";
 
 import { Database, numberAt, textIn } from "./database.ts";
-import { faultOf } from "./faults.ts";
+import { BUSY, faultOf } from "./faults.ts";
 import type { MigrationFile, Unit } from "./file.ts";
 import { nameIn, tokensOf } from "./lexer.ts";
 import type { Event, Holder, Outcome } from "./outcome.ts";
@@ -64,6 +64,11 @@ const OLDEST = [8, 0, 32] as const;
 
 /** What the database user is answered where it may not read who holds a table. */
 const MAY_NOT_READ = new Set([1044, 1142, 1143, 1227]);
+
+/** How MySQL's performance schema counts a second. */
+const PICOSECONDS = 1e12;
+
+const marks = (count: number): string => Array.from({ length: count }, () => "?").join(", ");
 
 /** MySQL refused a statement of a block after others of it had run. */
 class HalfBlock extends Error {
@@ -302,7 +307,10 @@ class Turn {
   async #finish(file: MigrationFile, unit: Unit): Promise<Outcome | undefined> {
     return await this.#whileBusy(file, unit, {
       work: async () => await this.#record.finish(file.name, unit),
-      held: async () => ({ tables: [RECORD], holders: await holdersOf(this.#db, [RECORD]) }),
+      held: async () => ({
+        tables: [RECORD],
+        holders: await holdersOf(this.#db, [RECORD], this.#job.pace.waitSeconds),
+      }),
       text: ({ holders }) => unrecorded(file, unit, holders),
     });
   }
@@ -391,33 +399,61 @@ class Turn {
     }
   }
 
-  /** The tables of a unit that others have open, or all of its tables where that cannot be read. */
+  /**
+   * The tables a unit waited for and who has them open. Those it names come first: MySQL also
+   * locks some that a foreign key ties to them, and one of those stood in the way only where
+   * nobody has a named one open.
+   */
   async #heldFor(unit: Unit): Promise<Held> {
     const words = new Set(tokensOf(unit.text).map(nameIn));
     const named = (await tableNames(this.#db)).filter((name) => words.has(name));
     const tied = unit.kind === "structure" ? this.#tables.touched(unit.structure) : [];
-    const tables = [...new Set([...named, ...tied])];
-    const holders = await holdersOf(this.#db, [...tables, RECORD]);
-    const held = [...new Set((holders ?? []).map(({ table }) => table))];
-    return { tables: held.length > 0 ? held : tables, holders };
+    const own = [...named, RECORD];
+    const holders = await holdersOf(
+      this.#db,
+      [...new Set([...own, ...tied])],
+      this.#job.pace.waitSeconds,
+    );
+    if (holders === null || holders.length === 0) return { tables: named, holders };
+    const first = holders.filter(({ table }) => own.includes(table));
+    const shown = first.length > 0 ? first : holders;
+    return { tables: [...new Set(shown.map(({ table }) => table))], holders: shown };
   }
 }
 
+/**
+ * Who has one of `tables` open since before the statement that was just refused began to wait.
+ * Whoever came later stood behind that statement, and is named by nobody: on a busy table that
+ * is the program itself. MySQL's own clock tells the two apart. A lock of `LOCK TABLES` belongs
+ * to no transaction, and always counts.
+ */
 async function holdersOf(
   db: Database,
   tables: readonly string[],
+  waitSeconds: number,
 ): Promise<readonly Holder[] | null> {
+  const ofItsThread = "work.thread_id = held.owner_thread_id AND work.timer_start <= refusal.began";
   try {
     const rows = await db.rows(
-      `SELECT DISTINCT held.object_name AS held_table, thread.processlist_id AS connection_id,
+      `WITH refusal AS (
+         SELECT COALESCE(MAX(timer_end - IF(mysql_errno = 1205, ?, 0)), ~0) AS began
+         FROM performance_schema.events_statements_history
+         WHERE thread_id = PS_CURRENT_THREAD_ID() AND mysql_errno IN (${marks(BUSY.size)})
+       )
+       SELECT DISTINCT held.object_name AS held_table, thread.processlist_id AS connection_id,
          COALESCE(thread.processlist_user, '') AS user_name,
          COALESCE(thread.processlist_host, '') AS host_name
-       FROM performance_schema.metadata_locks AS held
+       FROM refusal JOIN performance_schema.metadata_locks AS held
        JOIN performance_schema.threads AS thread ON thread.thread_id = held.owner_thread_id
        WHERE held.object_type = 'TABLE' AND held.object_schema = DATABASE()
          AND held.lock_status = 'GRANTED' AND thread.processlist_id <> CONNECTION_ID()
-         AND held.object_name IN (${tables.map(() => "?").join(", ")})`,
-      tables,
+         AND held.object_name IN (${marks(tables.length)})
+         AND (held.lock_duration = 'EXPLICIT'
+           OR EXISTS (SELECT 1 FROM performance_schema.events_transactions_current AS work
+             WHERE ${ofItsThread} AND work.state = 'ACTIVE')
+           OR EXISTS (SELECT 1 FROM performance_schema.events_statements_current AS work
+             WHERE ${ofItsThread} AND work.end_event_id IS NULL))`,
+      [waitSeconds * PICOSECONDS, ...BUSY, ...tables],
     );
     return rows.map((row) => ({
       table: textIn(row, "held_table"),
