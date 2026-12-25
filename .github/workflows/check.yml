@@ -38,9 +38,12 @@ on:
           the fleet's.
         type: string
         default: ""
+      suite-runner:
+        type: string
+        default: ""
       setup-command:
         description: >-
-          Runs in dev-config's static job only, never in this workflow's
+          Runs in the dev-config job that runs the suite, never in this workflow's
           `database` job: README's "Where it runs" says why and when that
           changes.
         type: string
@@ -170,13 +173,14 @@ permissions:
 
 jobs:
   static:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@dcc7876f18c2063fbd45eb2af505926e0b49e938 # v0.69.3
+    uses: gokayo43/dev-config/.github/workflows/check.yml@6501e2b5cbece28f715cdddbd9ab11cacdd19011 # v0.69.4
     with:
       build: ${{ inputs.build }}
       affected: ${{ inputs.affected }}
       nightly: ${{ inputs.nightly }}
       static-timeout-minutes: ${{ inputs['static-timeout-minutes'] }}
       runner: ${{ inputs.runner }}
+      suite-runner: ${{ inputs['suite-runner'] }}
       setup-command: ${{ inputs['setup-command'] }}
       compose: ${{ inputs.compose }}
       mutation-lane: ${{ inputs['mutation-lane'] }}

@@ -30,17 +30,17 @@ run.
 
 Every job in `.github/workflows/check.yml` runs where the caller's `runner`
 input says: the one label it names, or, when it names none, the two labels the
-fleet's own runners carry, `self-hosted` and `linux`, which is also what this
-repo's own `ci.yml` declares. The wrapper hands `runner` to dev-config's
+fleet's own runners carry, `self-hosted` and `linux`. The wrapper hands `runner` to dev-config's
 `static` call and reads it in its own `refusals` and `database` jobs, so no run
-has one job on the caller's runner and another on the fleet's. **A label no
+has one job on the caller's runner and another on the fleet's. `suite-runner`
+names a machine for dev-config's `suite` job alone. **A label no
 runner carries queues the jobs** until GitHub cancels them 24 hours later, so
 what a consumer sees is a run that never started rather than one that failed
 naming the reason.
 
-What `runner` and `setup-command` mean for the `static` job, what a runner the
+What `runner`, `suite-runner` and `setup-command` mean for dev-config's jobs, what a runner the
 caller names gives up and what the job's credentials then reach, is
-[dev-config's README, "Where it runs"](https://github.com/gokayo43/dev-config/blob/v0.69.3/README.md#where-it-runs).
+[dev-config's README, "Where it runs"](https://github.com/gokayo43/dev-config/blob/v0.69.4/README.md#where-it-runs).
 What this workflow adds to it:
 
 - **A docker daemon the runner can reach.** The server the database job grades
@@ -59,7 +59,7 @@ What this workflow adds to it:
   through the same action of dev-config's, so a runner the caller names holds
   it in both jobs.
 
-`setup-command` runs in the `static` job only, never in this workflow's
+`setup-command` runs in the job that runs the suite only, never in this workflow's
 `refusals` or `database` job. The one caller that needs it, `nfp-elysia`, ran
 its database job green on a fresh machine without the packages its suite needs,
 and a second job running the command would add its install time to every run.
@@ -168,6 +168,7 @@ here**, where it runs against the server that consumer pinned.
 | `nightly`                | `boolean` |
 | `static-timeout-minutes` | `number`  |
 | `runner`                 | `string`  |
+| `suite-runner`           | `string`  |
 | `setup-command`          | `string`  |
 | `compose`                | `boolean` |
 | `mutation-lane`          | `boolean` |
@@ -187,14 +188,14 @@ here**, where it runs against the server that consumer pinned.
 | `probe-timeout`          | `string`  |
 | `datetime-allowlist`     | `string`  |
 
-The first fourteen are handed to dev-config's `check.yml` unchanged, so
+The first fifteen are handed to dev-config's `check.yml` unchanged, so
 [its README](https://github.com/gokayo43/dev-config#ci) is the reference for
 what one does and for the conditions under which it refuses one. The inputs
 here carry no description of their own for that reason — a second copy of that
 prose is a copy that drifts — and the three exceptions say what dev-config
 cannot: that a consumer of this workflow owes `ci-call`, that `runner` also
-places this workflow's own jobs, and that `setup-command` reaches the `static`
-job alone.
+places this workflow's own jobs, and that `setup-command` reaches the job that
+runs the suite alone.
 
 `database` and every input below it drive this workflow's own job and reach
 dev-config's `check.yml` under no name at all — `database` is the exception

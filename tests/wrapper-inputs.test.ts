@@ -486,12 +486,15 @@ test("nothing in the call is this workflow answering for its consumer", () => {
  * the expression dev-config's jobs read it in, so a caller that names a runner
  * never has its database job on the fleet's machine and its static gate on its
  * own. The oracle is dev-config's file, whose jobs must agree among themselves
- * first. The setup command is the static job's alone, by the design's choice,
- * so no job here may read it, and both values reach the call.
+ * first, but for `suite`, which has a label of its own. The setup command is for
+ * the job that runs the suite, by the design's choice, so no job here may read it,
+ * and both values reach the call.
  */
 test("the wrapper's own jobs run where dev-config's do, and none of them runs the setup command", () => {
   const theirs = new Set(
-    Object.values(mapAt(upstream.document, "jobs")).map((job) => textAt(job, "runs-on")),
+    Object.entries(mapAt(upstream.document, "jobs"))
+      .filter(([name]) => name !== "suite")
+      .map(([, job]) => textAt(job, "runs-on")),
   );
   expect(theirs.size).toBe(1);
   const [expression] = theirs;
