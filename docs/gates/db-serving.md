@@ -81,7 +81,7 @@ dummy secrets — a real secret in a workflow is a leaked secret. A repo whose
 contract needs more than that extends this workflow rather than its own call.
 
 Everything the app writes is captured, relayed to the log under a diagnostic
-that needs it, and uploaded whatever happened to the run. Relayed rather than
+that needs it, and uploaded when the run did not succeed. Relayed rather than
 printed: it is text the graded repo wrote, on the stdout the runner reads its
 own commands off — `_lib/annotations.ts` carries that argument at length, and
 dev-config#71 is the same hole upstream.
@@ -218,8 +218,8 @@ this workflow declares. What that leaves uncovered is one caller, named below.
 
 ## Evidence
 
-Everything the database job leaves in the runner is uploaded as the artifact
-`db-gate-evidence` names:
+Everything the database job leaves in the runner is uploaded when the job did not
+succeed, as the artifact `db-gate-evidence` names, and kept for two days:
 
 | File                        | What it answers                                                                                                      |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------- |
@@ -229,16 +229,16 @@ Everything the database job leaves in the runner is uploaded as the artifact
 | `server.log`                | what the app said while all of this happened — copied while the process still holds it open, so the tail may be torn |
 | `database-server.log`       | what the database server said, read just before the job removes it — [db-server.md](db-server.md)                    |
 
-It runs under `always()` rather than `!cancelled()`, and the difference is the
-whole point of having it: the runner marks a job cancelled when it hits its own
-`timeout-minutes`, so `!cancelled()` skipped the upload on exactly the runs that
-had spent fifteen minutes producing the evidence.
+A green run uploads nothing, because stored files count against the account's
+artifact storage and a refused upload would turn that run red. The condition is
+`!success()` rather than `failure()`: the runner marks a job cancelled when it
+hits its own `timeout-minutes`, and `failure()` is false on exactly those runs,
+which spent fifteen minutes producing the evidence.
 
 The upload belongs to the job rather than to either action — one database, one
 app, one artifact, and a name that may be claimed only once per run;
-`check.yml`'s upload step is where that is argued and where the name is read. It
-runs whatever the steps before it did, so a probe that failed and an app that
-never answered leave the same evidence behind.
+`check.yml`'s upload step is where that is argued and where the name is read. A
+probe that failed and an app that never answered leave the same evidence behind.
 
 ## What this cannot catch
 
