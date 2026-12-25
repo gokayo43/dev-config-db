@@ -40,7 +40,7 @@ naming the reason.
 
 What `runner`, `suite-runner` and `setup-command` mean for dev-config's jobs, what a runner the
 caller names gives up and what the job's credentials then reach, is
-[dev-config's README, "Where it runs"](https://github.com/gokayo43/dev-config/blob/v0.69.4/README.md#where-it-runs).
+[dev-config's README, "Where it runs"](https://github.com/gokayo43/dev-config/blob/v0.69.5/README.md#where-it-runs).
 What this workflow adds to it:
 
 - **A docker daemon the runner can reach.** The server the database job grades
@@ -51,7 +51,7 @@ What this workflow adds to it:
 - **Passwordless `sudo` only for a sealed suite.** dev-config's test-suite gate
   runs the suite in a network namespace through `sudo`; a caller that sets
   `test-network` runs it unsealed and needs none.
-  [Their docs/gates/test-suite.md](https://github.com/gokayo43/dev-config/blob/v0.69.4/docs/gates/test-suite.md)
+  [Their docs/gates/test-suite.md](https://github.com/gokayo43/dev-config/blob/v0.69.5/docs/gates/test-suite.md)
   is what the seal is for.
 - **On a persistent runner, room for a workspace that is not discarded when the
   run ends.** What cleans it is `actions/checkout` at the start of the next run.

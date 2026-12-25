@@ -173,7 +173,7 @@ permissions:
 
 jobs:
   static:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@b698dd771ddb1387790ff39b273816c14c218eb9 # v0.69.4
+    uses: gokayo43/dev-config/.github/workflows/check.yml@4136efe153174f39281451e8eabae6f8e6e55d80 # v0.69.5
     with:
       build: ${{ inputs.build }}
       affected: ${{ inputs.affected }}
@@ -590,23 +590,26 @@ jobs:
       # having — the schema a run never got to compare, the output of an app
       # that never answered.
       # Reproducing any of them by re-running with more printing is the shape of
-      # debugging every diagnostic here exists to avoid, so the files leave the
-      # run whatever happened to it.
+      # debugging every diagnostic here exists to avoid, so the files leave
+      # every run that did not succeed.
       #
-      # `always()` and not `!cancelled()`, which is the same sentence with a
-      # hole in it: the runner sets the job's status to Cancelled when the JOB
-      # is cancelled — and a job that hit its own `timeout-minutes` above is
-      # cancelled — so `cancelled()` is true and the step is skipped. That is
-      # precisely the run whose evidence is worth most: an app that never came
-      # up, or a probe that wedged, spending the budget and then losing
-      # everything it wrote. `always()` is the literal true this needs.
+      # A green run publishes nothing: nobody reads its files, they count
+      # against the account's artifact storage, and once that is full a refused
+      # upload would turn the green run red.
+      #
+      # `!success()` and not `failure()`, which has a hole in it: the runner
+      # sets the job's status to Cancelled when the JOB is cancelled — and a
+      # job that hit its own `timeout-minutes` above is cancelled — so
+      # `failure()` is false and the step is skipped. That is precisely the run
+      # whose evidence is worth most: an app that never came up, or a probe
+      # that wedged, spending the budget and then losing everything it wrote.
       #
       # server.log is copied while the app still holds it open: nothing ends the
       # app before this step, and the runner reaps it at the end of the job.
       # Read its tail as possibly torn. The boot step's own annotation, not this
       # file, is what says an app failed to start.
       - name: Publish what this job built and read
-        if: ${{ always() }}
+        if: ${{ !success() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           # The one place this name is defaulted, so that a caller passing an
@@ -619,6 +622,7 @@ jobs:
             ${{ runner.temp }}/server.log
           # Each of these is written by a step that may not have been reached.
           if-no-files-found: ignore
+          retention-days: 2
 
       # The server this job started, taken down by the job that started it.
       #
