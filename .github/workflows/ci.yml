@@ -20,8 +20,11 @@ jobs:
   # graded by tests/wrapper-inputs.test.ts, which this call's test-suite gate
   # runs.
   check:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@dcc7876f18c2063fbd45eb2af505926e0b49e938 # v0.69.3
+    uses: gokayo43/dev-config/.github/workflows/check.yml@b698dd771ddb1387790ff39b273816c14c218eb9 # v0.69.4
     with:
+      # GitHub's own machine, which a public repository gets without charge: new for
+      # each run and gone after it.
+      runner: ubuntu-24.04
       # The contract wants the .env.example/.gitignore shape of a repo that has
       # an environment to document. This one has none to document: what it ships
       # reads variables the CALLING job sets — DATABASE_URL, and the INPUT_* an

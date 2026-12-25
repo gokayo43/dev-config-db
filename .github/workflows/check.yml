@@ -38,9 +38,12 @@ on:
           the fleet's.
         type: string
         default: ""
+      suite-runner:
+        type: string
+        default: ""
       setup-command:
         description: >-
-          Runs in dev-config's static job only, never in this workflow's
+          Runs in the dev-config job that runs the suite, never in this workflow's
           `database` job: README's "Where it runs" says why and when that
           changes.
         type: string
@@ -156,13 +159,13 @@ on:
         description: >-
           A deploy key that may READ the private git repository this consumer's
           manifest names as a dependency — a key on that repository, never a
-          personal token. Both installs in this workflow take it: dev-config's
-          static gate through the call below, and the database job through the
+          personal token. Every install in this workflow takes it: dev-config's
+          static and suite jobs through the call below, and the database job through the
           same install action of theirs, which writes, uses and removes it
           inside one shell. Nothing here reads it, logs it or hands it anywhere
           else. A consumer with no private dependency declares none, and every
           fork pull request — which carries no secrets at all — takes that same
-          path: both jobs install exactly as they did before this existed.
+          path: every job installs exactly as it did before this existed.
         required: false
 
 permissions:
@@ -170,13 +173,14 @@ permissions:
 
 jobs:
   static:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@dcc7876f18c2063fbd45eb2af505926e0b49e938 # v0.69.3
+    uses: gokayo43/dev-config/.github/workflows/check.yml@b698dd771ddb1387790ff39b273816c14c218eb9 # v0.69.4
     with:
       build: ${{ inputs.build }}
       affected: ${{ inputs.affected }}
       nightly: ${{ inputs.nightly }}
       static-timeout-minutes: ${{ inputs['static-timeout-minutes'] }}
       runner: ${{ inputs.runner }}
+      suite-runner: ${{ inputs['suite-runner'] }}
       setup-command: ${{ inputs['setup-command'] }}
       compose: ${{ inputs.compose }}
       mutation-lane: ${{ inputs['mutation-lane'] }}

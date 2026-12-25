@@ -30,17 +30,17 @@ run.
 
 Every job in `.github/workflows/check.yml` runs where the caller's `runner`
 input says: the one label it names, or, when it names none, the two labels the
-fleet's own runners carry, `self-hosted` and `linux`, which is also what this
-repo's own `ci.yml` declares. The wrapper hands `runner` to dev-config's
+fleet's own runners carry, `self-hosted` and `linux`. The wrapper hands `runner` to dev-config's
 `static` call and reads it in its own `refusals` and `database` jobs, so no run
-has one job on the caller's runner and another on the fleet's. **A label no
+has one job on the caller's runner and another on the fleet's. `suite-runner`
+names a machine for dev-config's `suite` job alone. **A label no
 runner carries queues the jobs** until GitHub cancels them 24 hours later, so
 what a consumer sees is a run that never started rather than one that failed
 naming the reason.
 
-What `runner` and `setup-command` mean for the `static` job, what a runner the
+What `runner`, `suite-runner` and `setup-command` mean for dev-config's jobs, what a runner the
 caller names gives up and what the job's credentials then reach, is
-[dev-config's README, "Where it runs"](https://github.com/gokayo43/dev-config/blob/v0.69.3/README.md#where-it-runs).
+[dev-config's README, "Where it runs"](https://github.com/gokayo43/dev-config/blob/v0.69.4/README.md#where-it-runs).
 What this workflow adds to it:
 
 - **A docker daemon the runner can reach.** The server the database job grades
@@ -51,15 +51,15 @@ What this workflow adds to it:
 - **Passwordless `sudo` only for a sealed suite.** dev-config's test-suite gate
   runs the suite in a network namespace through `sudo`; a caller that sets
   `test-network` runs it unsealed and needs none.
-  [Their docs/gates/test-suite.md](https://github.com/gokayo43/dev-config/blob/v0.69.3/docs/gates/test-suite.md)
+  [Their docs/gates/test-suite.md](https://github.com/gokayo43/dev-config/blob/v0.69.4/docs/gates/test-suite.md)
   is what the seal is for.
 - **On a persistent runner, room for a workspace that is not discarded when the
   run ends.** What cleans it is `actions/checkout` at the start of the next run.
 - **The `git-ssh-key` secret reaches the database job too**, which installs
   through the same action of dev-config's, so a runner the caller names holds
-  it in both jobs.
+  it in every job: `static`, `database`, and `suite` where `suite-runner` is set.
 
-`setup-command` runs in the `static` job only, never in this workflow's
+`setup-command` runs in the job that runs the suite only, never in this workflow's
 `refusals` or `database` job. The one caller that needs it, `nfp-elysia`, ran
 its database job green on a fresh machine without the packages its suite needs,
 and a second job running the command would add its install time to every run.
@@ -168,6 +168,7 @@ here**, where it runs against the server that consumer pinned.
 | `nightly`                | `boolean` |
 | `static-timeout-minutes` | `number`  |
 | `runner`                 | `string`  |
+| `suite-runner`           | `string`  |
 | `setup-command`          | `string`  |
 | `compose`                | `boolean` |
 | `mutation-lane`          | `boolean` |
@@ -187,14 +188,14 @@ here**, where it runs against the server that consumer pinned.
 | `probe-timeout`          | `string`  |
 | `datetime-allowlist`     | `string`  |
 
-The first fourteen are handed to dev-config's `check.yml` unchanged, so
+The first fifteen are handed to dev-config's `check.yml` unchanged, so
 [its README](https://github.com/gokayo43/dev-config#ci) is the reference for
 what one does and for the conditions under which it refuses one. The inputs
 here carry no description of their own for that reason — a second copy of that
 prose is a copy that drifts — and the three exceptions say what dev-config
 cannot: that a consumer of this workflow owes `ci-call`, that `runner` also
-places this workflow's own jobs, and that `setup-command` reaches the `static`
-job alone.
+places this workflow's own jobs, and that `setup-command` reaches the job that
+runs the suite alone.
 
 `database` and every input below it drive this workflow's own job and reach
 dev-config's `check.yml` under no name at all — `database` is the exception
@@ -225,11 +226,11 @@ done with it.
 One value a consumer passes is not an input at all. **`git-ssh-key`** is an
 optional secret, declared here because dev-config declares one: it is a deploy
 key that may read a private git repository the consumer's manifest names as a
-dependency. Both installs in this workflow take it — theirs in the `static` job
-and this workflow's own database job, which installs through the same action of
-theirs — and nothing here reads it or writes it anywhere. A consumer with no
+dependency. Every install in this workflow takes it — theirs in the `static` job
+and in the `suite` job that `suite-runner` adds, and this workflow's own database
+job, which installs through the same action of theirs — and nothing here reads it or writes it anywhere. A consumer with no
 private dependency passes none, which is also every fork pull request, since a
-fork carries no secrets: both jobs then install exactly as they would have
+fork carries no secrets: every job then installs exactly as it would have
 before it existed. What the key is for, and what the action does with it, is
 [dev-config's README, "A private git dependency"](https://github.com/gokayo43/dev-config#a-private-git-dependency).
 
@@ -247,7 +248,7 @@ jobs:
 stored secret's name may hold only letters, digits and underscores, so no
 repository or organization secret can be called `git-ssh-key` at all — and
 `inherit` passes what the caller has stored, under the names it is stored
-under. A call that inherits gets an empty key in both jobs, which is the state
+under. A call that inherits gets an empty key in every job, which is the state
 of a repo with no private dependency: nothing fails, and the install that needed
 the key does not have it. The name is dev-config's, which is why it is spelled
 that way on this side of the mapping.
