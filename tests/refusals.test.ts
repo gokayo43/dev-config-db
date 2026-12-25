@@ -121,6 +121,12 @@ async function ran(over: Readonly<Record<string, string>>, step: Step = STEP): P
  */
 const AIMED_AT_THE_JOB = [
   [
+    "DATABASE_RUNNER",
+    "database-runner",
+    "ubicloud-standard-2",
+    "the machine the database job runs on",
+  ],
+  [
     "DB_GATE_EVIDENCE",
     "db-gate-evidence",
     "db-evidence",

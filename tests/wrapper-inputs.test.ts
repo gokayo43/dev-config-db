@@ -75,16 +75,18 @@ const SHIPPED = [".github/actions", "migrator"];
  * an input earns a place in it only when the fact it names is this family's own
  * and borrowing dev-config's spelling would name the wrong thing.
  * `datetime-allowlist` is one, and docs/gates/db-datetime.md is why;
- * `database-image` is the other, and it is the server a consumer runs, which
- * dev-config's Postgres job has no question to ask.
+ * `database-image` is another, and it is the server a consumer runs, which
+ * dev-config's Postgres job has no question to ask. `database-runner` is the
+ * third, the machine of this workflow's own database job.
  *
  * Written out rather than derived, so that adding one is a decision somebody
  * made rather than a name that stopped matching — and the shape is written with
- * it, because the two kinds are held to different rules below.
+ * it, because the kinds are held to different rules below.
  */
-const OURS = new Map<string, "an allowlist" | "a pinned image">([
+const OURS = new Map<string, "an allowlist" | "a machine" | "a pinned image">([
   ["datetime-allowlist", "an allowlist"],
   [SERVER_IMAGE, "a pinned image"],
+  ["database-runner", "a machine"],
 ]);
 
 /** The rule dev-config's pin gate holds an image to, which this repo's own default is held to here. */
@@ -382,7 +384,7 @@ for (const { kind, one } of KINDS) {
    * no private dependency — most of them — over a key dev-config's own callers
    * may omit.
    *
-   * `OURS` is the exemption, and it names inputs: the two this family has that
+   * `OURS` is the exemption, and it names inputs: the ones this family has that
    * dev-config has no word for, graded by the check below instead. This
    * workflow declares no secret of its own, and one that appeared would be
    * caught right here as a name dev-config does not declare, which is what that
@@ -407,7 +409,7 @@ for (const { kind, one } of KINDS) {
  * name could be one dev-config has since taken — in which case this workflow
  * and that one now mean different things by one spelling, which is the trap the
  * check above exists to prevent — or it could be declared in some shape other
- * than the one every allowlist in the fleet has.
+ * than the one its kind has everywhere in the fleet.
  */
 test("an input of this repo's own is a name dev-config does not have, in the shape its kind has", () => {
   for (const [name, shape] of OURS) {
@@ -416,7 +418,7 @@ test("an input of this repo's own is a name dev-config does not have, in the sha
     );
     const ours = declared(wrapper, "inputs")[name];
     expect(ours?.type).toBe("string");
-    if (shape === "an allowlist") {
+    if (shape !== "a pinned image") {
       expect(`${name} defaults to: ${String(ours?.default)}`).toBe(`${name} defaults to: `);
       continue;
     }
@@ -616,7 +618,7 @@ function runnersOf(
  * One runner for every job of a run: the wrapper's own jobs read `runner` in
  * the expression dev-config's jobs read it in, so a caller that names a runner
  * never has its database job on the fleet's machine and its static gate on its
- * own. The oracle is dev-config's file, whose jobs must agree among themselves
+ * own. The database job asks `database-runner` first. The oracle is dev-config's file, whose jobs must agree among themselves
  * first. The setup command is the static job's alone, by the design's choice,
  * so no job here may read it.
  */
@@ -625,12 +627,14 @@ test("the wrapper's own jobs run where dev-config's do, and none of them runs th
     Object.values(runnersOf(upstream, Object.keys(mapAt(upstream.document, "jobs")))),
   );
   expect(theirs.size).toBe(1);
-  const [expression] = theirs;
-  expect(expression).toBeString();
+  const [expression = ""] = theirs;
+  expect(expression).toStartWith("${{ ");
   const own = ownJobs(wrapper);
 
-  expect(own).not.toEqual([]);
-  expect(runnersOf(wrapper, own)).toEqual(Object.fromEntries(own.map((job) => [job, expression])));
+  expect(runnersOf(wrapper, own)).toEqual({
+    refusals: expression,
+    database: expression.replace("${{ ", "${{ inputs['database-runner'] || "),
+  });
   const jobs = mapAt(wrapper.document, "jobs");
   expect(own.filter((job) => reads(jobs[job], "inputs", "setup-command"))).toEqual([]);
 });

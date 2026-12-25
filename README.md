@@ -45,8 +45,9 @@ table definitions, and its suite runs against a real MySQL 8.0.32.
 Every job that runs on a runner of its own, `refusals` and `database` in
 `.github/workflows/check.yml` and every job of dev-config's `check.yml`, which
 `static` calls, runs where the caller's `runner` input says, read the way
-dev-config's jobs read it, so a run never puts the database job on one machine
-and the static gate on another. A caller that passes no `runner` runs on the
+dev-config's jobs read it. `database-runner` puts the `database` job alone on
+another machine: it waits for one program at a time, so a caller that pays by the
+processor asks for a smaller one. A caller that passes no `runner` runs on the
 fleet's own runners, the two labels `self-hosted` and `linux`. This repo's own
 `ci.yml` names GitHub's. **A consumer needs a runner carrying what it asked for.**
 Without one its jobs queue and GitHub cancels them 24 hours later, so what a
@@ -211,6 +212,7 @@ here**, where it runs against the server that consumer pinned.
 | `test-suite-evidence`        | `string`  |
 | `database`                   | `string`  |
 | `database-image`             | `string`  |
+| `database-runner`            | `string`  |
 | `upgrade-gate`               | `boolean` |
 | `db-gate-evidence`           | `string`  |
 | `start-command`              | `string`  |
@@ -225,7 +227,7 @@ what one does and for the conditions under which it refuses one. The inputs
 here carry no description of their own for that reason — a second copy of that
 prose is a copy that drifts — and the three exceptions say what dev-config
 cannot: that a consumer of this workflow owes `ci-call`, that `runner` is also
-the runner of this workflow's own jobs, and that `setup-command` is not run by
+the runner of this workflow's own jobs but for `database-runner`, and that `setup-command` is not run by
 them.
 
 `database` and every input below it drive this workflow's own job and reach
@@ -244,13 +246,13 @@ A call that writes the placeholder is a call to this workflow until dev-config
 adopts the same rule, which
 [dev-config#99](https://github.com/gokayo43/dev-config/issues/99) proposes.
 
-Two are names dev-config has no use for. `datetime-allowlist` is the type this
+Three are names dev-config has no use for. `datetime-allowlist` is the type this
 family gets wrong where Postgres gets it right: their `timestamp-allowlist`
 stays refused below rather than standing in for it, and
 [docs/gates/db-datetime.md](docs/gates/db-datetime.md) is what it waives.
 `database-image` is the server itself, which dev-config's Postgres job has no
 question to ask — [docs/gates/db-server.md](docs/gates/db-server.md) is what is
-done with it.
+done with it. `database-runner` is the machine the `database` job runs on.
 
 ### A private git dependency
 

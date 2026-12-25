@@ -37,8 +37,8 @@ on:
       runner:
         description: >-
           Also the runner of this workflow's own jobs, which read it as
-          dev-config's jobs do, so no run puts the database job on one machine
-          and the static gate on another.
+          dev-config's jobs do, unless `database-runner` names another for the
+          database job.
         type: string
         default: ""
       setup-command:
@@ -117,6 +117,13 @@ on:
           who runs that writes nothing.
         type: string
         default: mariadb:11.4@sha256:4f1d8d202fcf7bcb3902f63af09f9c1a050c2922a89652f22abaec0d4f015e83
+      database-runner:
+        description: >-
+          The machine that job runs on, where `runner` is not the one: most of
+          the job waits for one program at a time, so a consumer that pays by
+          the processor asks for a smaller machine here.
+        type: string
+        default: ""
       upgrade-gate:
         description: >-
           Also refuse a change to a migration the base ref already has, but for
@@ -244,6 +251,7 @@ jobs:
       - env:
           DATABASE: ${{ inputs.database }}
           DATABASE_IMAGE: ${{ inputs['database-image'] }}
+          DATABASE_RUNNER: ${{ inputs['database-runner'] }}
           UPGRADE_GATE: ${{ inputs['upgrade-gate'] }}
           DB_GATE_EVIDENCE: ${{ inputs['db-gate-evidence'] }}
           START_COMMAND: ${{ inputs['start-command'] }}
@@ -297,6 +305,8 @@ jobs:
             return 0
           }
 
+          needs_job database-runner "$DATABASE_RUNNER" \
+            "it is the machine the database job runs on"
           needs_job db-gate-evidence "$DB_GATE_EVIDENCE" \
             "it names the artifact the database job uploads"
           needs_job probe-command "$PROBE_COMMAND" \
@@ -335,7 +345,7 @@ jobs:
 
   database:
     if: inputs.database == 'external'
-    runs-on: ${{ inputs.runner || fromJSON('["self-hosted","linux"]') }}
+    runs-on: ${{ inputs['database-runner'] || inputs.runner || fromJSON('["self-hosted","linux"]') }}
     timeout-minutes: 15
 
     # The database server is NOT here, and that is the one thing about this job
