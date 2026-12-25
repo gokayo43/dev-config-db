@@ -51,13 +51,13 @@ What this workflow adds to it:
 - **Passwordless `sudo` only for a sealed suite.** dev-config's test-suite gate
   runs the suite in a network namespace through `sudo`; a caller that sets
   `test-network` runs it unsealed and needs none.
-  [Their docs/gates/test-suite.md](https://github.com/gokayo43/dev-config/blob/v0.69.3/docs/gates/test-suite.md)
+  [Their docs/gates/test-suite.md](https://github.com/gokayo43/dev-config/blob/v0.69.4/docs/gates/test-suite.md)
   is what the seal is for.
 - **On a persistent runner, room for a workspace that is not discarded when the
   run ends.** What cleans it is `actions/checkout` at the start of the next run.
 - **The `git-ssh-key` secret reaches the database job too**, which installs
   through the same action of dev-config's, so a runner the caller names holds
-  it in both jobs.
+  it in every job: `static`, `database`, and `suite` where `suite-runner` is set.
 
 `setup-command` runs in the job that runs the suite only, never in this workflow's
 `refusals` or `database` job. The one caller that needs it, `nfp-elysia`, ran
@@ -226,11 +226,11 @@ done with it.
 One value a consumer passes is not an input at all. **`git-ssh-key`** is an
 optional secret, declared here because dev-config declares one: it is a deploy
 key that may read a private git repository the consumer's manifest names as a
-dependency. Both installs in this workflow take it — theirs in the `static` job
-and this workflow's own database job, which installs through the same action of
-theirs — and nothing here reads it or writes it anywhere. A consumer with no
+dependency. Every install in this workflow takes it — theirs in the `static` job
+and in the `suite` job that `suite-runner` adds, and this workflow's own database
+job, which installs through the same action of theirs — and nothing here reads it or writes it anywhere. A consumer with no
 private dependency passes none, which is also every fork pull request, since a
-fork carries no secrets: both jobs then install exactly as they would have
+fork carries no secrets: every job then installs exactly as it would have
 before it existed. What the key is for, and what the action does with it, is
 [dev-config's README, "A private git dependency"](https://github.com/gokayo43/dev-config#a-private-git-dependency).
 
@@ -248,7 +248,7 @@ jobs:
 stored secret's name may hold only letters, digits and underscores, so no
 repository or organization secret can be called `git-ssh-key` at all — and
 `inherit` passes what the caller has stored, under the names it is stored
-under. A call that inherits gets an empty key in both jobs, which is the state
+under. A call that inherits gets an empty key in every job, which is the state
 of a repo with no private dependency: nothing fails, and the install that needed
 the key does not have it. The name is dev-config's, which is why it is spelled
 that way on this side of the mapping.
