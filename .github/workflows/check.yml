@@ -463,7 +463,7 @@ jobs:
       # their host-key lookup is made with, the second is where GitHub publishes
       # those keys, and neither is a fact a consumer of this workflow has an
       # answer to.
-      - uses: gokayo43/dev-config/.github/actions/install@83ed183cc948eb47050b4f235edd94a35d897603 # v0.69.0
+      - uses: gokayo43/dev-config/.github/actions/install@c09cdeaa1bd979b45052f6f89deed9b88a0471c1 # v0.69.5
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
