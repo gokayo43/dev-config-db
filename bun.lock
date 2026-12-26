@@ -5,7 +5,7 @@
     "": {
       "name": "dev-config-db",
       "devDependencies": {
-        "@gokayo43/dev-config": "github:gokayo43/dev-config#cb1577d51fdd638dc7fdcec26253791582decc38",
+        "@gokayo43/dev-config": "github:gokayo43/dev-config#cc10e52971a2b4b22dbb11c3da901ce9a7b22331",
         "@types/bun": "1.4.2",
         "drizzle-orm": "0.45.2",
         "fast-check": "4.10.2",
@@ -27,7 +27,7 @@
 
     "@emnapi/wasi-threads": ["@emnapi/wasi-threads@1.2.2", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-c95qOXkHdydNKhscBTebqEC1CVAZpyqOfVfBzQ1qgzyl3gfeldUjIggDbIZgDKsHLgnsM+igH7TJ/eAasaVuMA=="],
 
-    "@gokayo43/dev-config": ["@gokayo43/dev-config@github:gokayo43/dev-config#cb1577d", { "optionalDependencies": { "@oven/bun-darwin-aarch64": "1.5.0", "@oven/bun-darwin-x64": "1.5.0", "@oven/bun-linux-aarch64": "1.5.0", "@oven/bun-linux-x64": "1.5.0", "@oven/bun-windows-x64": "1.5.0" }, "peerDependencies": { "@playwright/test": ">=1.62", "@shadcn/lint": ">=0.2", "effect": ">=4.1.4 <5", "eslint-import-resolver-typescript": ">=4", "eslint-plugin-boundaries": ">=7", "fast-check": ">=4", "knip": ">=6.38", "oxc-parser": ">=0.148" }, "optionalPeers": ["@playwright/test", "@shadcn/lint", "effect", "eslint-import-resolver-typescript", "eslint-plugin-boundaries", "fast-check", "knip", "oxc-parser"], "hasInstallScript": true, "bin": { "architecture": "./dist/architecture-command.js", "bun-tools": "./dist/bun-tools.js", "capacity-ramp": "./capacity-ramp.ts", "dev-server": "./dev-server.ts", "duplicate-code": "./duplicate-code.ts", "request-timing-report": "./request-timing-report.ts" } }, "gokayo43-dev-config-cb1577d", "sha512-tkOQBpWWHKBn97GR4p6Xxs/u0DNr1bgnXVyeaEwRErodLK84C/8t0lOg4Qd7DBAUm3pErjsAl07naPx/00LiNQ=="],
+    "@gokayo43/dev-config": ["@gokayo43/dev-config@github:gokayo43/dev-config#cc10e52", { "optionalDependencies": { "@oven/bun-darwin-aarch64": "1.5.0", "@oven/bun-darwin-x64": "1.5.0", "@oven/bun-linux-aarch64": "1.5.0", "@oven/bun-linux-x64": "1.5.0", "@oven/bun-windows-x64": "1.5.0" }, "peerDependencies": { "@playwright/test": ">=1.62", "@shadcn/lint": ">=0.2", "effect": ">=4.1.4 <5", "eslint-import-resolver-typescript": ">=4", "eslint-plugin-boundaries": ">=7", "fast-check": ">=4", "knip": ">=6.38", "oxc-parser": ">=0.148" }, "optionalPeers": ["@playwright/test", "@shadcn/lint", "effect", "eslint-import-resolver-typescript", "eslint-plugin-boundaries", "fast-check", "knip", "oxc-parser"], "hasInstallScript": true, "bin": { "architecture": "./dist/architecture-command.js", "bun-tools": "./dist/bun-tools.js", "capacity-ramp": "./capacity-ramp.ts", "dev-server": "./dev-server.ts", "duplicate-code": "./duplicate-code.ts", "request-timing-report": "./request-timing-report.ts" } }, "gokayo43-dev-config-cc10e52", "sha512-V3AtPOEQPsSGivTQ06i+wrrk9tc50EsDqCfi6l6OCVehL1QAaWLoeDT7hjlrine0RFDMpClMtet/b9Ny9ARMlQ=="],
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.2.3", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || ^2.0.0-alpha.4", "@emnapi/runtime": "^1.7.1 || ^2.0.0-alpha.4" } }, "sha512-UMduMbqO5s5zF2NkNacMT/yK5Y5QiKvWr2+50bzIIxFDwVJ2h49b+oyjaCGPhJxd2/gC2x39EHv/gHVuu36x2Q=="],
 
