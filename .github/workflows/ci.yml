@@ -20,11 +20,19 @@ jobs:
   # graded by tests/wrapper-inputs.test.ts, which this call's test-suite gate
   # runs.
   check:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@b698dd771ddb1387790ff39b273816c14c218eb9 # v0.69.4
+    uses: gokayo43/dev-config/.github/workflows/check.yml@a0de2bf44a393c873082909344bd4fa177119463 # v0.69.8
     with:
       # GitHub's own machine, which a public repository gets without charge: new for
       # each run and gone after it.
       runner: ubuntu-24.04
+      # A pull request's checkout has the older commits without their files
+      # (dev-config's change-history), and tests/wrapper-inputs.test.ts compares the
+      # files of the commits check.yml pins with the ones here. `noop`, because git
+      # otherwise tells the server it has those commits and gets no files.
+      setup-command: >-
+        sed -nE 's|.*/dev-config-db/.github/actions/[a-z-]+@([0-9a-f]{40}).*|\1|p' .github/workflows/check.yml
+        | sort -u | git log --no-walk --stdin --format=%T
+        | git -c fetch.negotiationAlgorithm=noop fetch --quiet --no-tags --no-write-fetch-head --stdin origin
       # The contract wants the .env.example/.gitignore shape of a repo that has
       # an environment to document. This one has none to document: what it ships
       # reads variables the CALLING job sets — DATABASE_URL, and the INPUT_* an

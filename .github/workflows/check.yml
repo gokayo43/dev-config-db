@@ -48,6 +48,9 @@ on:
           changes.
         type: string
         default: ""
+      setup-action:
+        type: boolean
+        default: false
       compose:
         type: boolean
         default: false
@@ -173,7 +176,7 @@ permissions:
 
 jobs:
   static:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@b698dd771ddb1387790ff39b273816c14c218eb9 # v0.69.4
+    uses: gokayo43/dev-config/.github/workflows/check.yml@a0de2bf44a393c873082909344bd4fa177119463 # v0.69.8
     with:
       build: ${{ inputs.build }}
       affected: ${{ inputs.affected }}
@@ -182,6 +185,7 @@ jobs:
       runner: ${{ inputs.runner }}
       suite-runner: ${{ inputs['suite-runner'] }}
       setup-command: ${{ inputs['setup-command'] }}
+      setup-action: ${{ inputs['setup-action'] }}
       compose: ${{ inputs.compose }}
       mutation-lane: ${{ inputs['mutation-lane'] }}
       mutation-floor: ${{ inputs['mutation-floor'] }}
@@ -370,18 +374,15 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The upgrade gate replays the base ref's migrations, which are in the
-          # history — and this job cannot fetch them later, because it holds no
-          # credentials and every repo here is private. Unconditional rather
-          # than keyed to the input, which is dev-config's own reasoning for the
-          # same line: an expression that has to produce 0 rides on how GitHub
-          # casts it, and the failure mode of getting that wrong is a gate that
-          # reports nothing rather than one that says so. The static job already
-          # pays for the same history in the same run.
-          fetch-depth: 0
+          # The static job's expression, for its reason: the upgrade gate replays the
+          # base ref's migrations out of the history.
+          fetch-depth: ${{ github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner) && 2 || 0 }}
           # Nothing in this job pushes, and it installs and runs the repo's own
           # dependencies in the same workspace the token would sit in.
           persist-credentials: false
+
+      - if: github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner)
+        uses: gokayo43/dev-config/.github/actions/change-history@adcf5240f270b6eaf35d38e56fef966963314ee3 # v0.102.0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
@@ -463,7 +464,7 @@ jobs:
       # their host-key lookup is made with, the second is where GitHub publishes
       # those keys, and neither is a fact a consumer of this workflow has an
       # answer to.
-      - uses: gokayo43/dev-config/.github/actions/install@83ed183cc948eb47050b4f235edd94a35d897603 # v0.69.0
+      - uses: gokayo43/dev-config/.github/actions/install@c09cdeaa1bd979b45052f6f89deed9b88a0471c1 # v0.69.5
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
@@ -590,23 +591,26 @@ jobs:
       # having — the schema a run never got to compare, the output of an app
       # that never answered.
       # Reproducing any of them by re-running with more printing is the shape of
-      # debugging every diagnostic here exists to avoid, so the files leave the
-      # run whatever happened to it.
+      # debugging every diagnostic here exists to avoid, so the files leave
+      # every run that did not succeed.
       #
-      # `always()` and not `!cancelled()`, which is the same sentence with a
-      # hole in it: the runner sets the job's status to Cancelled when the JOB
-      # is cancelled — and a job that hit its own `timeout-minutes` above is
-      # cancelled — so `cancelled()` is true and the step is skipped. That is
-      # precisely the run whose evidence is worth most: an app that never came
-      # up, or a probe that wedged, spending the budget and then losing
-      # everything it wrote. `always()` is the literal true this needs.
+      # A green run publishes nothing: nobody reads its files, they count
+      # against the account's artifact storage, and once that is full a refused
+      # upload would turn the green run red.
+      #
+      # `!success()` and not `failure()`, which has a hole in it: the runner
+      # sets the job's status to Cancelled when the JOB is cancelled — and a
+      # job that hit its own `timeout-minutes` above is cancelled — so
+      # `failure()` is false and the step is skipped. That is precisely the run
+      # whose evidence is worth most: an app that never came up, or a probe
+      # that wedged, spending the budget and then losing everything it wrote.
       #
       # server.log is copied while the app still holds it open: nothing ends the
       # app before this step, and the runner reaps it at the end of the job.
       # Read its tail as possibly torn. The boot step's own annotation, not this
       # file, is what says an app failed to start.
       - name: Publish what this job built and read
-        if: ${{ always() }}
+        if: ${{ !success() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           # The one place this name is defaulted, so that a caller passing an
@@ -619,6 +623,7 @@ jobs:
             ${{ runner.temp }}/server.log
           # Each of these is written by a step that may not have been reached.
           if-no-files-found: ignore
+          retention-days: 2
 
       # The server this job started, taken down by the job that started it.
       #

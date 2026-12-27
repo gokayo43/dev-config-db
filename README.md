@@ -38,9 +38,9 @@ runner carries queues the jobs** until GitHub cancels them 24 hours later, so
 what a consumer sees is a run that never started rather than one that failed
 naming the reason.
 
-What `runner`, `suite-runner` and `setup-command` mean for dev-config's jobs, what a runner the
+What `runner`, `suite-runner`, `setup-command` and `setup-action` mean for dev-config's jobs, what a runner the
 caller names gives up and what the job's credentials then reach, is
-[dev-config's README, "Where it runs"](https://github.com/gokayo43/dev-config/blob/v0.69.4/README.md#where-it-runs).
+[dev-config's README, "Where it runs"](https://github.com/gokayo43/dev-config/blob/v0.69.8/README.md#where-it-runs).
 What this workflow adds to it:
 
 - **A docker daemon the runner can reach.** The server the database job grades
@@ -51,7 +51,7 @@ What this workflow adds to it:
 - **Passwordless `sudo` only for a sealed suite.** dev-config's test-suite gate
   runs the suite in a network namespace through `sudo`; a caller that sets
   `test-network` runs it unsealed and needs none.
-  [Their docs/gates/test-suite.md](https://github.com/gokayo43/dev-config/blob/v0.69.4/docs/gates/test-suite.md)
+  [Their docs/gates/test-suite.md](https://github.com/gokayo43/dev-config/blob/v0.69.8/docs/gates/test-suite.md)
   is what the seal is for.
 - **On a persistent runner, room for a workspace that is not discarded when the
   run ends.** What cleans it is `actions/checkout` at the start of the next run.
@@ -59,8 +59,8 @@ What this workflow adds to it:
   through the same action of dev-config's, so a runner the caller names holds
   it in every job: `static`, `database`, and `suite` where `suite-runner` is set.
 
-`setup-command` runs in the job that runs the suite only, never in this workflow's
-`refusals` or `database` job. The one caller that needs it, `nfp-elysia`, ran
+`setup-command` and `setup-action` run in the job that runs the suite only, never in this workflow's
+`refusals` or `database` job. The one caller that needs either, `nfp-elysia`, ran
 its database job green on a fresh machine without the packages its suite needs,
 and a second job running the command would add its install time to every run.
 **A caller whose migrator or app boot needs a machine package is the trigger to
@@ -170,6 +170,7 @@ here**, where it runs against the server that consumer pinned.
 | `runner`                 | `string`  |
 | `suite-runner`           | `string`  |
 | `setup-command`          | `string`  |
+| `setup-action`           | `boolean` |
 | `compose`                | `boolean` |
 | `mutation-lane`          | `boolean` |
 | `mutation-floor`         | `string`  |
@@ -188,7 +189,7 @@ here**, where it runs against the server that consumer pinned.
 | `probe-timeout`          | `string`  |
 | `datetime-allowlist`     | `string`  |
 
-The first fifteen are handed to dev-config's `check.yml` unchanged, so
+The first sixteen are handed to dev-config's `check.yml` unchanged, so
 [its README](https://github.com/gokayo43/dev-config#ci) is the reference for
 what one does and for the conditions under which it refuses one. The inputs
 here carry no description of their own for that reason — a second copy of that

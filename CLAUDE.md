@@ -120,7 +120,7 @@ that has been improved says so at the line that improved it.
   tables and what it says is refused cover dev-config's input surface exactly,
   the four carriers of the dev-config pin agree, each of the wrapper's own jobs
   runs on the one `runs-on` expression every job of dev-config's file uses and
-  none reads `setup-command`, every action pin names a commit this repo carries AND one whose `.github/actions` is the tree here now, every
+  none reads `setup-command` or `setup-action`, every action pin names a commit this repo carries AND one whose `.github/actions` is the tree here now, every
   step taking a server image is handed the caller's one input, and no service
   image is an expression — which is the rule that decided the server is a step.
   `refusals.test.ts` runs the wrapper's own `run:` block — extracted from the
