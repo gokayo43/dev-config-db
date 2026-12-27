@@ -504,9 +504,11 @@ test("the wrapper's own jobs run where dev-config's do, and none of them runs th
   expect(own).not.toEqual([]);
   expect(own.map((job) => textAt(job, "runs-on"))).toEqual(own.map(() => expression));
   expect(own.filter((job) => reads(job, "inputs", "setup-command"))).toEqual([]);
+  expect(own.filter((job) => reads(job, "inputs", "setup-action"))).toEqual([]);
   const forwards = forwarded(wrapper, "check.yml", "inputs");
   expect(forwards).toContainEqual(["runner", "runner"]);
   expect(forwards).toContainEqual(["setup-command", "setup-command"]);
+  expect(forwards).toContainEqual(["setup-action", "setup-action"]);
 });
 
 test("this repo is gated by, and installs, the dev-config it hands its consumers", async () => {
