@@ -2248,8 +2248,12 @@ var CheckReading = class {
 	#sinceEvery = 0;
 	/** A statement the check does not judge has run since every table was read. */
 	#isStale = false;
-	/** What the statement that runs is read for afterwards, every table where that is `null`. */
-	#after = null;
+	/**
+	* What the last judged structure statement is read again for, every table
+	* where that is `null`, until it is. A run that lost its connection after
+	* MySQL did the statement settles it from the record and never calls `after`.
+	*/
+	#after;
 	constructor(unnamed) {
 		this.#unnamed = unnamed;
 	}
@@ -2258,6 +2262,7 @@ var CheckReading = class {
 	}
 	/** Before a judged structure statement, which may be sent again after a busy table. */
 	async before(db, at, structure) {
+		await this.#readAfter(db);
 		if (this.#judged.at(-1)?.unit !== at.unit) this.#judged.push(at);
 		const since = this.#judged.length - 1;
 		if (this.#isStale || structure.does === "unknown") {
@@ -2273,22 +2278,28 @@ var CheckReading = class {
 	}
 	/** After a judged structure statement: every table as that statement left it. */
 	async after(db) {
+		await this.#readAfter(db);
+		return this.#tables;
+	}
+	async #readAfter(db) {
 		const since = this.#judged.length;
 		if (this.#after === null) await this.#readEvery(db, since, null);
-		else {
+		else if (this.#after !== void 0) {
 			await readAgain(db, this.#tables, this.#after);
 			for (const name of this.#after) this.#since.set(name, since);
 		}
-		return this.#tables;
+		this.#after = void 0;
 	}
 	/** Before a unit the check does not judge. `last` is the unit that ran before it. */
 	async leave(db, last) {
+		await this.#readAfter(db);
 		if (this.#isStale) return;
 		await this.#readEvery(db, this.#judged.length, last ?? null);
 		this.#isStale = true;
 	}
 	/** After the last unit, where nothing the check does not judge came after the last reading of every table. */
 	async end(db, last) {
+		await this.#readAfter(db);
 		await this.#readEvery(db, this.#judged.length, last);
 	}
 	/** `seen` where what changed is compared, which a stale reading cannot be. */

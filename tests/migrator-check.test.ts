@@ -377,6 +377,22 @@ describe("check refuses a table that changed though no statement named it", () =
   });
 });
 
+test("check takes a statement it settled after a lost connection for what it did", async () => {
+  await using database = await slice();
+  let deaths = 1;
+  const connect = through(database.connect, async (sql, ask, connection) => {
+    const answer = await ask();
+    if (sql.startsWith(MISSED[2] ?? "") && deaths > 0) {
+      deaths -= 1;
+      await database.ask(`KILL ${connection.threadId}`);
+    }
+    return answer;
+  });
+  const files = [file("1.sql", ...MISSED)];
+  const report = await checkOf({ connect, files, unchecked: [] }, quick());
+  expect({ deaths, report }).toEqual({ deaths: 0, report: { refusals: [], copies: [] } });
+});
+
 /** Tables tied to one table that every other references, and many statements. */
 const CHILDREN = 12;
 const ALTERS_EACH = 4;

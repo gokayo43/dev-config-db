@@ -128,8 +128,12 @@ class CheckReading {
   #sinceEvery = 0;
   /** A statement the check does not judge has run since every table was read. */
   #isStale = false;
-  /** What the statement that runs is read for afterwards, every table where that is `null`. */
-  #after: ReadonlySet<string> | null = null;
+  /**
+   * What the last judged structure statement is read again for, every table
+   * where that is `null`, until it is. A run that lost its connection after
+   * MySQL did the statement settles it from the record and never calls `after`.
+   */
+  #after: ReadonlySet<string> | null | undefined;
 
   constructor(unnamed: Unnamed) {
     this.#unnamed = unnamed;
@@ -141,6 +145,7 @@ class CheckReading {
 
   /** Before a judged structure statement, which may be sent again after a busy table. */
   async before(db: Database, at: At, structure: Structure): Promise<void> {
+    await this.#readAfter(db);
     if (this.#judged.at(-1)?.unit !== at.unit) this.#judged.push(at);
     const since = this.#judged.length - 1;
     if (this.#isStale || structure.does === "unknown") {
@@ -157,18 +162,24 @@ class CheckReading {
 
   /** After a judged structure statement: every table as that statement left it. */
   async after(db: Database): Promise<Reading> {
+    await this.#readAfter(db);
+    return this.#tables;
+  }
+
+  async #readAfter(db: Database): Promise<void> {
     const since = this.#judged.length;
     if (this.#after === null) {
       await this.#readEvery(db, since, null);
-    } else {
+    } else if (this.#after !== undefined) {
       await readAgain(db, this.#tables, this.#after);
       for (const name of this.#after) this.#since.set(name, since);
     }
-    return this.#tables;
+    this.#after = undefined;
   }
 
   /** Before a unit the check does not judge. `last` is the unit that ran before it. */
   async leave(db: Database, last: At | undefined): Promise<void> {
+    await this.#readAfter(db);
     if (this.#isStale) return;
     await this.#readEvery(db, this.#judged.length, last ?? null);
     this.#isStale = true;
@@ -176,6 +187,7 @@ class CheckReading {
 
   /** After the last unit, where nothing the check does not judge came after the last reading of every table. */
   async end(db: Database, last: At): Promise<void> {
+    await this.#readAfter(db);
     await this.#readEvery(db, this.#judged.length, last);
   }
 
