@@ -20,7 +20,7 @@ jobs:
   # graded by tests/wrapper-inputs.test.ts, which this call's test-suite gate
   # runs.
   check:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@17e680bfd8b48fab2d52ab78813539545ae311da # v0.90.4
+    uses: gokayo43/dev-config/.github/workflows/check.yml@5705ac81ff9393ee7637eea666d6695e15410f5b # v0.115.1
     with:
       # GitHub's own machine, which a public repository gets without charge: new for
       # each run and gone after it.

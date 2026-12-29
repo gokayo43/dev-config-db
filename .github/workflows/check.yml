@@ -197,7 +197,7 @@ permissions:
 
 jobs:
   static:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@17e680bfd8b48fab2d52ab78813539545ae311da # v0.90.4
+    uses: gokayo43/dev-config/.github/workflows/check.yml@5705ac81ff9393ee7637eea666d6695e15410f5b # v0.115.1
     with:
       build: ${{ inputs.build }}
       build-cache: ${{ inputs['build-cache'] }}
@@ -411,7 +411,7 @@ jobs:
           # dependencies in the same workspace the token would sit in.
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: gokayo43/dev-config/.github/actions/bun@85a673e47bff5a82367ddad9cbdb8dede5f22ad1 # v0.115.0
 
       # What the gate steps below are handed, read here and nowhere else,
       # because here is the last moment in this job at which no line of the
@@ -491,7 +491,7 @@ jobs:
       # their host-key lookup is made with, the second is where GitHub publishes
       # those keys, and neither is a fact a consumer of this workflow has an
       # answer to.
-      - uses: gokayo43/dev-config/.github/actions/install@13af7a936b9c57c2a7f5ee7c3dc6b3471594db14 # v0.90.3
+      - uses: gokayo43/dev-config/.github/actions/install@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
@@ -501,7 +501,7 @@ jobs:
       # build has run. Without it such a repo is refused for declaring no
       # migrations, which is a false answer to the question this gate asks.
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@13af7a936b9c57c2a7f5ee7c3dc6b3471594db14 # v0.90.3
+        uses: gokayo43/dev-config/.github/actions/build@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
           cache: ${{ inputs['build-cache'] }}
 

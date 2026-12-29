@@ -125,7 +125,7 @@ every one of them ends the same way — the step green, having graded nothing:
   these steps start.
 
 So the calling job reads the interpreter and the search path once, in a step
-placed after `setup-bun` and before the install — the last moment at which no
+placed after the step that puts Bun in place and before the install — the last moment at which no
 line of the graded repo's code has run — and hands both to the action. A step
 output cannot be rewritten once it is set, and a step's own `env:` beats
 anything an earlier step exported, which is what makes those two immutable
@@ -134,7 +134,7 @@ rather than merely early.
 One consequence a consumer should know: the app and the probe run under that
 same search path, so a directory a repo prepends through `$GITHUB_PATH` does not
 reach its own app here either. Its `PATH` is the job's, as it stood after
-`setup-bun`.
+the step that put Bun in place.
 
 ## The repo's own probe
 
