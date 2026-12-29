@@ -142,6 +142,14 @@ if (outcome.kind !== "up-to-date") {
   database user without that gets `null`.
 - **`signal`** ends a run between two statements and in every wait, never during
   a statement.
+- **`waitSeconds`** and **`idleSeconds`** are for a test of the program, and are
+  left out everywhere else. `waitSeconds` is how long a statement waits for a
+  table or a row, a whole number from 1 to 10, and 10 where it is left out.
+  `idleSeconds` is how long MySQL keeps the runner's silent session, and with it
+  the lock, from 1 to 30, and 30 where it is left out. While it pauses the runner
+  says something at least every half of that, and at least every ten seconds.
+  `migrate` throws on any other value before it connects. `check`, `status` and
+  `recorded` take neither.
 
 `migrate` answers with one of these:
 
@@ -287,6 +295,7 @@ text that says what to write instead. It refuses:
 | The name of its own database in front of a table, and in a structure change that of any database             | The runner knows only the database of its connection.                                                             |
 | An index, unique key, foreign key or `CHECK` without a name                                                  | MySQL makes a name up that no later file can count on.                                                            |
 | A statement MySQL refuses                                                                                    | It would be refused on every database. The check ends there.                                                      |
+| A table that changed though no statement since it was last read names it                                     | Only a fault of the migrator's reader does that. The refusal names the stretch a cut-off run would ask about.     |
 | What `afterEach` answers with a text                                                                         | It is the program's own question about the database, asked after every statement of a file not in `unchecked`.    |
 
 Files in `unchecked` run and are refused nothing.

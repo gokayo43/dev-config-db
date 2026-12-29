@@ -1098,6 +1098,11 @@ function requireSameNames(files, finished) {
 // migrator/pace.ts
 const SECOND = 1e3;
 const MINUTE = 60 * SECOND;
+/** The longest the runner is silent while it pauses. */
+const LONGEST_SILENCE = 10 * SECOND;
+/** Half of what MySQL keeps a silent session, so that a pause is heard in time on a slow machine too. */
+const silenceFor = (idleSeconds) => Math.min(LONGEST_SILENCE, idleSeconds * SECOND / 2);
+const IDLE_SECONDS = 30;
 const PACE = {
 	now: Date.now,
 	sleep: async (length, signal) => {
@@ -1109,8 +1114,8 @@ const PACE = {
 	},
 	lockSeconds: 10,
 	waitSeconds: 10,
-	idleSeconds: 30,
-	silence: 10 * SECOND,
+	idleSeconds: IDLE_SECONDS,
+	silence: silenceFor(IDLE_SECONDS),
 	pauses: [
 		20,
 		40,
@@ -1120,6 +1125,22 @@ const PACE = {
 	].map((seconds) => seconds * SECOND),
 	patience: 15 * MINUTE
 };
+/** A wait that is handed in, which MySQL would cut without an error where it is too large. */
+function secondsIn(option, value, longest) {
+	if (value === void 0 || Number.isInteger(value) && value >= 1 && value <= longest) return value;
+	throw new Error(`${option} takes a whole number of seconds from 1 to ${longest}, and not ${value}`);
+}
+/** `pace` with the waits that are handed in, and a silence that keeps the session. */
+function pacedBy(pace, waits) {
+	const waitSeconds = secondsIn("waitSeconds", waits.waitSeconds, PACE.waitSeconds);
+	const idle = secondsIn("idleSeconds", waits.idleSeconds, PACE.idleSeconds) ?? pace.idleSeconds;
+	return {
+		...pace,
+		waitSeconds: waitSeconds ?? pace.waitSeconds,
+		idleSeconds: idle,
+		silence: silenceFor(idle)
+	};
+}
 /** One wait for one thing: the pauses it takes, counted from the first refusal. */
 var Patience = class {
 	#pace;
@@ -1682,12 +1703,21 @@ async function read$1(db, name) {
 		throw error;
 	}
 }
+/** Reads `names` into `tables`, and answers those whose definition is not what `tables` held, a table that came or went included. */
 async function readInto(db, tables, names) {
+	const changed = [];
 	for (const name of names) {
+		const was = tables.get(name)?.hash;
 		const table = await read$1(db, name);
 		if (table === void 0) tables.delete(name);
 		else tables.set(name, table);
+		if (table?.hash !== was) changed.push(name);
 	}
+	return changed;
+}
+/** `readInto` under the runner's own printing values. */
+async function readAgain(db, tables, names) {
+	return await db.printing(async () => await readInto(db, tables, names));
 }
 async function readAll(db) {
 	return await db.printing(async () => {
@@ -2201,6 +2231,89 @@ async function namesDatabase(db, own, text) {
 	if (behind.length === 0) return false;
 	return (await holdings(db)).some(({ name }) => behind.some((each) => isSameName(each, name)));
 }
+/**
+* What the check last read of every table, over all its sessions. A judged
+* structure statement reads again the tables it touches, before it runs and
+* after. Everything is read at the edges of a stretch of judged statements,
+* since a statement the check does not judge may change any table.
+*/
+var CheckReading = class {
+	#tables = /* @__PURE__ */ new Map();
+	#unnamed;
+	/** The judged structure statements, in the order they began. */
+	#judged = [];
+	/** Per table, the first judged structure statement after its last reading, by its place in `#judged`. */
+	#since = /* @__PURE__ */ new Map();
+	/** The same for a table no reading has named, which the last reading of every table did not find. */
+	#sinceEvery = 0;
+	/** A statement the check does not judge has run since every table was read. */
+	#isStale = false;
+	/** What the statement that runs is read for afterwards, every table where that is `null`. */
+	#after = null;
+	constructor(unnamed) {
+		this.#unnamed = unnamed;
+	}
+	get isStale() {
+		return this.#isStale;
+	}
+	/** Before a judged structure statement, which may be sent again after a busy table. */
+	async before(db, at, structure) {
+		if (this.#judged.at(-1)?.unit !== at.unit) this.#judged.push(at);
+		const since = this.#judged.length - 1;
+		if (this.#isStale || structure.does === "unknown") {
+			await this.#readEvery(db, since, this.#isStale ? null : at);
+			this.#isStale = false;
+			this.#after = structure.does === "unknown" ? null : touchedBy(structure, this.#tables);
+			return;
+		}
+		const touched = touchedBy(structure, this.#tables);
+		this.#tell(at, await readAgain(db, this.#tables, touched));
+		for (const name of touched) this.#since.set(name, since);
+		this.#after = touched;
+	}
+	/** After a judged structure statement: every table as that statement left it. */
+	async after(db) {
+		const since = this.#judged.length;
+		if (this.#after === null) await this.#readEvery(db, since, null);
+		else {
+			await readAgain(db, this.#tables, this.#after);
+			for (const name of this.#after) this.#since.set(name, since);
+		}
+		return this.#tables;
+	}
+	/** Before a unit the check does not judge. `last` is the unit that ran before it. */
+	async leave(db, last) {
+		if (this.#isStale) return;
+		await this.#readEvery(db, this.#judged.length, last ?? null);
+		this.#isStale = true;
+	}
+	/** After the last unit, where nothing the check does not judge came after the last reading of every table. */
+	async end(db, last) {
+		await this.#readEvery(db, this.#judged.length, last);
+	}
+	/** `seen` where what changed is compared, which a stale reading cannot be. */
+	async #readEvery(db, since, seen) {
+		const names = /* @__PURE__ */ new Set([...await tableNames(db), ...this.#tables.keys()]);
+		const changed = await readAgain(db, this.#tables, names);
+		if (seen !== null) this.#tell(seen, changed);
+		for (const name of names) this.#since.set(name, since);
+		this.#sinceEvery = since;
+	}
+	/**
+	* A table that changed though no statement since its last reading touched it.
+	* Only a fault in the reader of statements (structure.ts) makes this happen,
+	* and two such changes that undo each other before anything reads the table
+	* are not seen. A run cut off anywhere in that stretch compares every table,
+	* so the whole stretch is named.
+	*/
+	#tell(seen, changed) {
+		for (const table of changed) {
+			const from = this.#judged[this.#since.get(table) ?? this.#sinceEvery] ?? seen;
+			this.#unnamed(from, seen, table);
+		}
+	}
+};
+const unnamedText = ({ file, unit }, table) => `From this statement up to statement ${unit.number} of ${file.name}, where it was seen, the table ${table} changed, and no statement names it. A run cut off anywhere in between would need a person. Write each change of the table as a statement that names it.`;
 async function checkOf(options, pace) {
 	const { connect, files, afterEach } = options;
 	const own = await emptyDatabase(connect, pace);
@@ -2222,6 +2335,11 @@ async function checkOf(options, pace) {
 	const isRefused = ({ name }, { number }) => refusals.some(({ file, statement }) => file === name && statement === number);
 	/** The tables of another engine that have been refused, each at the statement that showed it first. */
 	const others = /* @__PURE__ */ new Set();
+	const reading = new CheckReading((from, seen, table) => {
+		remark(refusals, from.file, from.unit, unnamedText(seen, table));
+	});
+	/** The unit that ran last. */
+	let last;
 	const outcome = await runFiles({
 		connect,
 		lockName: null,
@@ -2236,7 +2354,13 @@ async function checkOf(options, pace) {
 		pace,
 		begin: async () => await Promise.resolve(),
 		send: async (db, file, unit, text) => {
-			const how = unchecked.has(file.name) ? "writes go on" : meanwhile(unit);
+			const isJudged = !unchecked.has(file.name);
+			if (isJudged && unit.kind === "structure") await reading.before(db, {
+				file,
+				unit
+			}, unit.structure);
+			else if (!isJudged || unit.kind === "block" || unit.kind === "other") await reading.leave(db, last);
+			const how = isJudged ? meanwhile(unit) : "writes go on";
 			if (typeof how === "object") try {
 				return await db.run(how.asks);
 			} catch (error) {
@@ -2246,10 +2370,14 @@ async function checkOf(options, pace) {
 			if (how !== "writes go on") remark(copies, file, unit, COPIES);
 		},
 		after: async (db, file, unit, before) => {
+			last = {
+				file,
+				unit
+			};
 			if (unchecked.has(file.name)) return;
 			if (unit.kind === "data" && await namesDatabase(db, own, unit.text)) remark(refusals, file, unit, NO_DATABASE);
 			if (unit.kind === "structure") {
-				const now = await readAll(db);
+				const now = await reading.after(db);
 				for (const [name, { engine }] of now) {
 					if (engine === "InnoDB" || others.has(name)) continue;
 					others.add(name);
@@ -2273,6 +2401,14 @@ async function checkOf(options, pace) {
 		}
 	});
 	if (outcome.kind === "busy") throw new Error(`check needs a database of its own. ${outcome.text}`);
+	if (!reading.isStale && last !== void 0) {
+		const db = new Database(await connect(), pace);
+		try {
+			await reading.end(db, last);
+		} finally {
+			await db.close();
+		}
+	}
 	if ("text" in outcome) {
 		const { file, statement, text } = outcome;
 		const line = (files.find(({ name }) => name === file)?.units)?.find(({ number }) => number === statement)?.line ?? 1;
@@ -2308,12 +2444,16 @@ async function requireInnoDb(db) {
 		throw new Error(`only InnoDB undoes a statement that is cut off, and these tables are of another engine: ${tables.join(", ")}`);
 	}
 }
-async function migrateWith(options, pace) {
+async function migrateWith({ waitSeconds, idleSeconds, ...options }, pace) {
+	const paced = pacedBy(pace, {
+		waitSeconds,
+		idleSeconds
+	});
 	return await runFiles({
 		...options,
 		connect: async () => requireKeepAlive(await options.connect()),
 		unchecked: new Set(options.unchecked),
-		pace,
+		pace: paced,
 		begin: requireInnoDb,
 		send: async (db, _file, _unit, text) => await db.run(text),
 		after: async () => await Promise.resolve()

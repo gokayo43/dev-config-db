@@ -199,6 +199,13 @@ type Event = {
   readonly kind: "finished";
   readonly file: string;
 };
+/** Shorter waits than the runner's own, for a test of the program. */
+interface Waits {
+  /** How long a statement waits for a table or a row: whole seconds from 1 to 10, and 10 where it is left out. */
+  readonly waitSeconds?: number | undefined;
+  /** How long MySQL keeps the runner's silent session, and its lock: whole seconds from 1 to 30, and 30 where it is left out. */
+  readonly idleSeconds?: number | undefined;
+}
 interface Remark extends Place {
   /** The line of the file the statement starts on. */
   readonly line: number;
@@ -223,7 +230,7 @@ type Earlier = (connection: Connection) => Promise<{
   readonly finished: readonly string[];
   readonly unfinished: readonly string[];
 }>;
-interface MigrateOptions {
+interface MigrateOptions extends Waits {
   /** A new connection each time, with `enableKeepAlive` and a `keepAliveInitialDelay` of 1 to 30 seconds. */
   readonly connect: () => Promise<Connection>;
   /** The name of the MySQL lock that lets one runner work at a time. It counts for the whole server. */
