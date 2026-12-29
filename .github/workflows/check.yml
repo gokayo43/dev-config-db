@@ -92,6 +92,9 @@ on:
       test-suite-evidence:
         type: string
         default: ""
+      suite-images-from:
+        type: string
+        default: ""
       database:
         description: >-
           `external` runs this workflow's own database job — the repo's
@@ -219,6 +222,7 @@ jobs:
       operations-timed-otherwise: ${{ inputs['operations-timed-otherwise'] }}
       test-network: ${{ inputs['test-network'] }}
       test-suite-evidence: ${{ inputs['test-suite-evidence'] }}
+      suite-images-from: ${{ inputs['suite-images-from'] }}
       # Handed on rather than answered here, which it was not always: while
       # dev-config's `database` was a boolean meaning "run our Postgres job",
       # this workflow had to answer it with a literal `false` and keep an input
