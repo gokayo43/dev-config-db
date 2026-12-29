@@ -20,11 +20,15 @@ jobs:
   # graded by tests/wrapper-inputs.test.ts, which this call's test-suite gate
   # runs.
   check:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@17e680bfd8b48fab2d52ab78813539545ae311da # v0.90.4
+    uses: gokayo43/dev-config/.github/workflows/check.yml@eeca185de960466fba53c1b301269f5b6634cedd # v0.116.1
     with:
       # GitHub's own machine, which a public repository gets without charge: new for
       # each run and gone after it.
       runner: ubuntu-24.04
+      # A pull request's checkout has the files of the commits it brings alone, and
+      # tests/wrapper-inputs.test.ts compares those of an older one, which
+      # check.yml pins. The repository is public, so this takes no key.
+      setup-command: git fetch --quiet --refetch --no-tags origin "$GITHUB_SHA"
       # The contract wants the .env.example/.gitignore shape of a repo that has
       # an environment to document. This one has none to document: what it ships
       # reads variables the CALLING job sets — DATABASE_URL, and the INPUT_* an
