@@ -1,6 +1,7 @@
 import type { Connection } from "mysql2/promise";
 
 import { Database, textIn } from "./database.ts";
+import type { Table } from "./definition.ts";
 import { faultOf } from "./faults.ts";
 import type { MigrationFile, Unit } from "./file.ts";
 import { isMark, nameIn, tokensOf } from "./lexer.ts";
@@ -8,10 +9,11 @@ import type { Place } from "./outcome.ts";
 import type { Pace } from "./pace.ts";
 import { NO_DATABASE, refusedByText } from "./rules.ts";
 import { runFiles } from "./run.ts";
-import { settle } from "./settle.ts";
-import type { Verdict } from "./settle.ts";
+import { settle, touchedBy } from "./settle.ts";
+import type { Reading, Verdict } from "./settle.ts";
 import { isSameName } from "./structure.ts";
-import { holdings, readAll } from "./tables.ts";
+import type { Structure } from "./structure.ts";
+import { holdings, readAgain, tableNames } from "./tables.ts";
 
 export interface Remark extends Place {
   /** The line of the file the statement starts on. */
@@ -100,6 +102,110 @@ async function namesDatabase(db: Database, own: string, text: string): Promise<b
   return (await holdings(db)).some(({ name }) => behind.some((each) => isSameName(each, name)));
 }
 
+/** A unit of a file, where a refusal can stand. */
+interface At {
+  readonly file: MigrationFile;
+  readonly unit: Unit;
+}
+
+/** A table changed from the statement `from` up to `seen`, and no statement there names it. */
+type Unnamed = (from: At, seen: At, table: string) => void;
+
+/**
+ * What the check last read of every table, over all its sessions. A judged
+ * structure statement reads again the tables it touches, before it runs and
+ * after. Everything is read at the edges of a stretch of judged statements,
+ * since a statement the check does not judge may change any table.
+ */
+class CheckReading {
+  readonly #tables = new Map<string, Table>();
+  readonly #unnamed: Unnamed;
+  /** The judged structure statements, in the order they began. */
+  readonly #judged: At[] = [];
+  /** Per table, the first judged structure statement after its last reading, by its place in `#judged`. */
+  readonly #since = new Map<string, number>();
+  /** The same for a table no reading has named, which the last reading of every table did not find. */
+  #sinceEvery = 0;
+  /** A statement the check does not judge has run since every table was read. */
+  #isStale = false;
+  /** What the statement that runs is read for afterwards, every table where that is `null`. */
+  #after: ReadonlySet<string> | null = null;
+
+  constructor(unnamed: Unnamed) {
+    this.#unnamed = unnamed;
+  }
+
+  get isStale(): boolean {
+    return this.#isStale;
+  }
+
+  /** Before a judged structure statement, which may be sent again after a busy table. */
+  async before(db: Database, at: At, structure: Structure): Promise<void> {
+    if (this.#judged.at(-1)?.unit !== at.unit) this.#judged.push(at);
+    const since = this.#judged.length - 1;
+    if (this.#isStale || structure.does === "unknown") {
+      await this.#readEvery(db, since, this.#isStale ? null : at);
+      this.#isStale = false;
+      this.#after = structure.does === "unknown" ? null : touchedBy(structure, this.#tables);
+      return;
+    }
+    const touched = touchedBy(structure, this.#tables);
+    this.#tell(at, await readAgain(db, this.#tables, touched));
+    for (const name of touched) this.#since.set(name, since);
+    this.#after = touched;
+  }
+
+  /** After a judged structure statement: every table as that statement left it. */
+  async after(db: Database): Promise<Reading> {
+    const since = this.#judged.length;
+    if (this.#after === null) {
+      await this.#readEvery(db, since, null);
+    } else {
+      await readAgain(db, this.#tables, this.#after);
+      for (const name of this.#after) this.#since.set(name, since);
+    }
+    return this.#tables;
+  }
+
+  /** Before a unit the check does not judge. `last` is the unit that ran before it. */
+  async leave(db: Database, last: At | undefined): Promise<void> {
+    if (this.#isStale) return;
+    await this.#readEvery(db, this.#judged.length, last ?? null);
+    this.#isStale = true;
+  }
+
+  /** After the last unit, where nothing the check does not judge came after the last reading of every table. */
+  async end(db: Database, last: At): Promise<void> {
+    await this.#readEvery(db, this.#judged.length, last);
+  }
+
+  /** `seen` where what changed is compared, which a stale reading cannot be. */
+  async #readEvery(db: Database, since: number, seen: At | null): Promise<void> {
+    const names = new Set([...(await tableNames(db)), ...this.#tables.keys()]);
+    const changed = await readAgain(db, this.#tables, names);
+    if (seen !== null) this.#tell(seen, changed);
+    for (const name of names) this.#since.set(name, since);
+    this.#sinceEvery = since;
+  }
+
+  /**
+   * A table that changed though no statement since its last reading touched it.
+   * Only a fault in the reader of statements (structure.ts) makes this happen,
+   * and two such changes that undo each other before anything reads the table
+   * are not seen. A run cut off anywhere in that stretch compares every table,
+   * so the whole stretch is named.
+   */
+  #tell(seen: At, changed: readonly string[]): void {
+    for (const table of changed) {
+      const from = this.#judged[this.#since.get(table) ?? this.#sinceEvery] ?? seen;
+      this.#unnamed(from, seen, table);
+    }
+  }
+}
+
+const unnamedText = ({ file, unit }: At, table: string): string =>
+  `From this statement up to statement ${unit.number} of ${file.name}, where it was seen, the table ${table} changed, and no statement names it. A run cut off anywhere in between would need a person. Write each change of the table as a statement that names it.`;
+
 export async function checkOf(options: CheckOptions, pace: Pace): Promise<CheckReport> {
   const { connect, files, afterEach } = options;
   const own = await emptyDatabase(connect, pace);
@@ -120,6 +226,11 @@ export async function checkOf(options: CheckOptions, pace: Pace): Promise<CheckR
 
   /** The tables of another engine that have been refused, each at the statement that showed it first. */
   const others = new Set<string>();
+  const reading = new CheckReading((from, seen, table) => {
+    remark(refusals, from.file, from.unit, unnamedText(seen, table));
+  });
+  /** The unit that ran last. */
+  let last: At | undefined;
 
   const outcome = await runFiles({
     connect,
@@ -133,7 +244,13 @@ export async function checkOf(options: CheckOptions, pace: Pace): Promise<CheckR
     // Each table's engine is looked at after the statement that makes it.
     begin: async () => await Promise.resolve(),
     send: async (db, file, unit, text) => {
-      const how = unchecked.has(file.name) ? "writes go on" : meanwhile(unit);
+      const isJudged = !unchecked.has(file.name);
+      if (isJudged && unit.kind === "structure") {
+        await reading.before(db, { file, unit }, unit.structure);
+      } else if (!isJudged || unit.kind === "block" || unit.kind === "other") {
+        await reading.leave(db, last);
+      }
+      const how = isJudged ? meanwhile(unit) : "writes go on";
       if (typeof how === "object") {
         try {
           return await db.run(how.asks);
@@ -145,12 +262,13 @@ export async function checkOf(options: CheckOptions, pace: Pace): Promise<CheckR
       if (how !== "writes go on") remark(copies, file, unit, COPIES);
     },
     after: async (db, file, unit, before) => {
+      last = { file, unit };
       if (unchecked.has(file.name)) return;
       if (unit.kind === "data" && (await namesDatabase(db, own, unit.text))) {
         remark(refusals, file, unit, NO_DATABASE);
       }
       if (unit.kind === "structure") {
-        const now = await readAll(db);
+        const now = await reading.after(db);
         for (const [name, { engine }] of now) {
           if (engine === "InnoDB" || others.has(name)) continue;
           others.add(name);
@@ -168,6 +286,14 @@ export async function checkOf(options: CheckOptions, pace: Pace): Promise<CheckR
   });
   if (outcome.kind === "busy") {
     throw new Error(`check needs a database of its own. ${outcome.text}`);
+  }
+  if (!reading.isStale && last !== undefined) {
+    const db = new Database(await connect(), pace);
+    try {
+      await reading.end(db, last);
+    } finally {
+      await db.close();
+    }
   }
   if ("text" in outcome) {
     const { file, statement, text } = outcome;

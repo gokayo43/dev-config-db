@@ -46,16 +46,30 @@ async function read(db: Database, name: string): Promise<Table | undefined> {
   }
 }
 
+/** Reads `names` into `tables`, and answers those whose definition is not what `tables` held, a table that came or went included. */
 async function readInto(
   db: Database,
   tables: Map<string, Table>,
   names: Iterable<string>,
-): Promise<void> {
+): Promise<readonly string[]> {
+  const changed: string[] = [];
   for (const name of names) {
+    const was = tables.get(name)?.hash;
     const table = await read(db, name);
     if (table === undefined) tables.delete(name);
     else tables.set(name, table);
+    if (table?.hash !== was) changed.push(name);
   }
+  return changed;
+}
+
+/** `readInto` under the runner's own printing values. */
+export async function readAgain(
+  db: Database,
+  tables: Map<string, Table>,
+  names: Iterable<string>,
+): Promise<readonly string[]> {
+  return await db.printing(async () => await readInto(db, tables, names));
 }
 
 export async function readAll(db: Database): Promise<Reading> {
