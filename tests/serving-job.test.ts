@@ -103,7 +103,7 @@ test("every file the gates leave in the runner is in the artifact the job upload
   // evidence. A green run stores nothing, because a full artifact storage would
   // then refuse the upload and turn a good landing red.
   expect(textAt(upload, "if")).toBe("${{ !success() }}");
-  expect(mapAt(upload, "with")["retention-days"]).toBe(2);
+  expect(mapAt(upload, "with")["retention-days"]).toBe(3);
   expect(textAt(mapAt(upload, "with"), "if-no-files-found")).toBe("ignore");
 });
 

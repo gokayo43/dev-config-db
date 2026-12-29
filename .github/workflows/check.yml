@@ -200,7 +200,7 @@ permissions:
 
 jobs:
   static:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@5705ac81ff9393ee7637eea666d6695e15410f5b # v0.115.1
+    uses: gokayo43/dev-config/.github/workflows/check.yml@eeca185de960466fba53c1b301269f5b6634cedd # v0.116.1
     with:
       build: ${{ inputs.build }}
       build-cache: ${{ inputs['build-cache'] }}
@@ -707,4 +707,5 @@ jobs:
             ${{ runner.temp }}/database-server.log
           # Each of these is written by a step that may not have been reached.
           if-no-files-found: ignore
-          retention-days: 2
+          # GitHub counts every hour a file is stored against the account's month.
+          retention-days: 3

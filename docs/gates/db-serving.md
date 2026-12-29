@@ -219,7 +219,7 @@ this workflow declares. What that leaves uncovered is one caller, named below.
 ## Evidence
 
 Everything the database job leaves in the runner is uploaded when the job did not
-succeed, as the artifact `db-gate-evidence` names, and kept for two days:
+succeed, as the artifact `db-gate-evidence` names, and kept for three days:
 
 | File                        | What it answers                                                                                                      |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------- |
@@ -230,10 +230,11 @@ succeed, as the artifact `db-gate-evidence` names, and kept for two days:
 | `database-server.log`       | what the database server said, read just before the job removes it — [db-server.md](db-server.md)                    |
 
 A green run uploads nothing, because stored files count against the account's
-artifact storage and a refused upload would turn that run red. The condition is
-`!success()` rather than `failure()`: the runner marks a job cancelled when it
-hits its own `timeout-minutes`, and `failure()` is false on exactly those runs,
-which spent fifteen minutes producing the evidence.
+artifact storage and a refused upload would turn that run red. GitHub counts
+every hour a file is stored against the account's month, so the files go after
+three days. The condition is `!success()` rather than `failure()`: the runner
+marks a job cancelled when it hits its own `timeout-minutes`, and `failure()` is
+false on exactly those runs, which spent fifteen minutes producing the evidence.
 
 The upload belongs to the job rather than to either action — one database, one
 app, one artifact, and a name that may be claimed only once per run;
