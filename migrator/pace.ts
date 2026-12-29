@@ -3,6 +3,15 @@ import { setTimeout as after } from "node:timers/promises";
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
 
+/** The longest the runner is silent while it pauses. */
+const LONGEST_SILENCE = 10 * SECOND;
+
+/** Half of what MySQL keeps a silent session, so that a pause is heard in time on a slow machine too. */
+const silenceFor = (idleSeconds: number): number =>
+  Math.min(LONGEST_SILENCE, (idleSeconds * SECOND) / 2);
+
+const IDLE_SECONDS = 30;
+
 /** Every length of time the runner decides on, and the clock it reads. Milliseconds, but where MySQL counts in seconds. */
 export interface Pace {
   readonly now: () => number;
@@ -33,11 +42,46 @@ export const PACE: Pace = {
   },
   lockSeconds: 10,
   waitSeconds: 10,
-  idleSeconds: 30,
-  silence: 10 * SECOND,
+  idleSeconds: IDLE_SECONDS,
+  silence: silenceFor(IDLE_SECONDS),
   pauses: [20, 40, 80, 160, 300].map((seconds) => seconds * SECOND),
   patience: 15 * MINUTE,
 };
+
+/** Shorter waits than the runner's own, for a test of the program. */
+export interface Waits {
+  /** How long a statement waits for a table or a row: whole seconds from 1 to 10, and 10 where it is left out. */
+  readonly waitSeconds?: number | undefined;
+  /** How long MySQL keeps the runner's silent session, and its lock: whole seconds from 1 to 30, and 30 where it is left out. */
+  readonly idleSeconds?: number | undefined;
+}
+
+/** A wait that is handed in, which MySQL would cut without an error where it is too large. */
+function secondsIn(
+  option: keyof Waits,
+  value: number | undefined,
+  longest: number,
+): number | undefined {
+  if (value === undefined || (Number.isInteger(value) && value >= 1 && value <= longest)) {
+    return value;
+  }
+  throw new Error(
+    `${option} takes a whole number of seconds from 1 to ${longest}, and not ${value}`,
+  );
+}
+
+/** `pace` with the waits that are handed in, and a silence that keeps the session. */
+export function pacedBy(pace: Pace, waits: Waits): Pace {
+  const waitSeconds = secondsIn("waitSeconds", waits.waitSeconds, PACE.waitSeconds);
+  const idleSeconds = secondsIn("idleSeconds", waits.idleSeconds, PACE.idleSeconds);
+  const idle = idleSeconds ?? pace.idleSeconds;
+  return {
+    ...pace,
+    waitSeconds: waitSeconds ?? pace.waitSeconds,
+    idleSeconds: idle,
+    silence: silenceFor(idle),
+  };
+}
 
 /** One wait for one thing: the pauses it takes, counted from the first refusal. */
 export class Patience {

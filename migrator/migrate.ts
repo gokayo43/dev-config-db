@@ -4,11 +4,12 @@ import { textIn } from "./database.ts";
 import type { Database } from "./database.ts";
 import type { MigrationFile } from "./file.ts";
 import type { Event, Outcome } from "./outcome.ts";
-import type { Pace } from "./pace.ts";
+import { pacedBy } from "./pace.ts";
+import type { Pace, Waits } from "./pace.ts";
 import { runFiles } from "./run.ts";
 import type { Earlier } from "./run.ts";
 
-export interface MigrateOptions {
+export interface MigrateOptions extends Waits {
   /** A new connection each time, with `enableKeepAlive` and a `keepAliveInitialDelay` of 1 to 30 seconds. */
   readonly connect: () => Promise<Connection>;
   /** The name of the MySQL lock that lets one runner work at a time. It counts for the whole server. */
@@ -51,12 +52,16 @@ async function requireInnoDb(db: Database): Promise<void> {
   }
 }
 
-export async function migrateWith(options: MigrateOptions, pace: Pace): Promise<Outcome> {
+export async function migrateWith(
+  { waitSeconds, idleSeconds, ...options }: MigrateOptions,
+  pace: Pace,
+): Promise<Outcome> {
+  const paced = pacedBy(pace, { waitSeconds, idleSeconds });
   return await runFiles({
     ...options,
     connect: async () => requireKeepAlive(await options.connect()),
     unchecked: new Set(options.unchecked),
-    pace,
+    pace: paced,
     begin: requireInnoDb,
     send: async (db, _file, _unit, text) => await db.run(text),
     after: async () => await Promise.resolve(),
