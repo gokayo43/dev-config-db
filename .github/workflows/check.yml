@@ -57,9 +57,6 @@ on:
       mutation-lane:
         type: boolean
         default: false
-      mutation-floor:
-        type: string
-        default: ""
       mutation-tests:
         type: string
         default: ""
@@ -200,7 +197,7 @@ permissions:
 
 jobs:
   static:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@eeca185de960466fba53c1b301269f5b6634cedd # v0.116.1
+    uses: gokayo43/dev-config/.github/workflows/check.yml@bbea6268886f1e19e97f6d0e899a632ebc710569 # v0.117.1
     with:
       build: ${{ inputs.build }}
       build-cache: ${{ inputs['build-cache'] }}
@@ -212,7 +209,6 @@ jobs:
       seal-setup: ${{ inputs['seal-setup'] }}
       compose: ${{ inputs.compose }}
       mutation-lane: ${{ inputs['mutation-lane'] }}
-      mutation-floor: ${{ inputs['mutation-floor'] }}
       mutation-tests: ${{ inputs['mutation-tests'] }}
       mutation-case-timeout: ${{ inputs['mutation-case-timeout'] }}
       duplicate-code: ${{ inputs['duplicate-code'] }}
