@@ -200,7 +200,6 @@ here**, where it runs against the server that consumer pinned.
 | `seal-setup`                 | `boolean` |
 | `compose`                    | `boolean` |
 | `mutation-lane`              | `boolean` |
-| `mutation-floor`             | `string`  |
 | `mutation-tests`             | `string`  |
 | `mutation-case-timeout`      | `string`  |
 | `duplicate-code`             | `boolean` |
