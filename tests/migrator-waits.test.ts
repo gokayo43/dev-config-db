@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 
-import { migrate } from "../migrator/index.ts";
-import type { MigrateOptions } from "../migrator/index.ts";
+import { migrateWith } from "../migrator/migrate.ts";
+import type { MigrateOptions } from "../migrator/migrate.ts";
 import { PACE } from "../migrator/pace.ts";
 
 import {
@@ -52,7 +52,7 @@ const BOUNDS: readonly (readonly [
 describe("migrate takes a wait", () => {
   for (const [option, value, range] of BOUNDS) {
     test(`${option} ${value} ${range === null ? "and connects" : "never, and connects to nothing"}`, async () => {
-      const said = await migrate(options({ [option]: value })).catch(String);
+      const said = await migrateWith(options({ [option]: value }), PACE).catch(String);
       expect(said).toContain(
         range === null ? NOT_CONNECTED : `${option} takes a whole number of seconds ${range}`,
       );
@@ -85,7 +85,9 @@ describe("on the server", () => {
       return await ask();
     });
     const files = [file("1.sql", statement)];
-    expect(await migrate({ ...options({}), connect, lockName: database.name, files })).toEqual({
+    expect(
+      await migrateWith({ ...options({}), connect, lockName: database.name, files }, PACE),
+    ).toEqual({
       kind: "up-to-date",
     });
     expect(settings).toEqual({
