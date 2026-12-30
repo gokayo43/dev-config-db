@@ -7,7 +7,7 @@ import { nameIn, tokensOf } from "./lexer.ts";
 import type { Event, Holder, Outcome } from "./outcome.ts";
 import { lostFor, owes, requireSameNames } from "./owed.ts";
 import type { Row } from "./owed.ts";
-import { Patience } from "./pace.ts";
+import { Patience, silenceOf } from "./pace.ts";
 import type { Pace } from "./pace.ts";
 import {
   cannotTell,
@@ -393,8 +393,9 @@ class Turn {
   /** Pauses without being silent for as long as MySQL would end the session, and the lock with it. */
   async #rest(length: number): Promise<void> {
     const { pace, signal } = this.#job;
-    for (let left = length; left > 0 && !signal.aborted; left -= pace.silence) {
-      await pace.sleep(Math.min(left, pace.silence), signal);
+    const silence = silenceOf(pace);
+    for (let left = length; left > 0 && !signal.aborted; left -= silence) {
+      await pace.sleep(Math.min(left, silence), signal);
       await this.#db.run("SELECT 1");
     }
   }

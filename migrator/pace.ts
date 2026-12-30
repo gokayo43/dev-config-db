@@ -14,8 +14,6 @@ export interface Pace {
   readonly waitSeconds: number;
   /** How long MySQL keeps a silent session, and with it the lock of a runner whose network is gone. */
   readonly idleSeconds: number;
-  /** The longest the runner itself is silent while it pauses. */
-  readonly silence: number;
   /** The pauses between two tries, the last one repeated. With 20 seconds alone, half the queries on the busy table took over two seconds. */
   readonly pauses: readonly number[];
   /** How long it keeps trying one unit, or a server that does not answer. */
@@ -34,10 +32,50 @@ export const PACE: Pace = {
   lockSeconds: 10,
   waitSeconds: 10,
   idleSeconds: 30,
-  silence: 10 * SECOND,
   pauses: [20, 40, 80, 160, 300].map((seconds) => seconds * SECOND),
   patience: 15 * MINUTE,
 };
+
+/** Shorter waits than the runner's own, for a test of the program. */
+export interface Waits {
+  /** How long a statement waits for a table or a row: whole seconds from 1 to 10, and 10 where it is left out. */
+  readonly waitSeconds?: number | undefined;
+  /** How long MySQL keeps the runner's silent session, and its lock: whole seconds from 1 to 30, and 30 where it is left out. */
+  readonly idleSeconds?: number | undefined;
+}
+
+/** A wait that is handed in, which MySQL would cut without an error where it is too large. */
+function secondsIn(
+  option: keyof Waits,
+  value: number | undefined,
+  longest: number,
+): number | undefined {
+  if (value === undefined || (Number.isInteger(value) && value >= 1 && value <= longest)) {
+    return value;
+  }
+  throw new Error(
+    `${option} takes a whole number of seconds from 1 to ${longest}, and not ${value}`,
+  );
+}
+
+/** `pace` with the waits that are handed in. */
+export function pacedBy(pace: Pace, waits: Waits): Pace {
+  const waitSeconds = secondsIn("waitSeconds", waits.waitSeconds, PACE.waitSeconds);
+  const idleSeconds = secondsIn("idleSeconds", waits.idleSeconds, PACE.idleSeconds);
+  return {
+    ...pace,
+    waitSeconds: waitSeconds ?? pace.waitSeconds,
+    idleSeconds: idleSeconds ?? pace.idleSeconds,
+  };
+}
+
+/**
+ * The longest the runner is silent while it pauses: ten seconds, and half of
+ * what MySQL keeps a silent session where that is shorter, so that a pause on
+ * a slow machine is heard in time too.
+ */
+export const silenceOf = ({ idleSeconds }: Pace): number =>
+  Math.min(10 * SECOND, (idleSeconds * SECOND) / 2);
 
 /** One wait for one thing: the pauses it takes, counted from the first refusal. */
 export class Patience {

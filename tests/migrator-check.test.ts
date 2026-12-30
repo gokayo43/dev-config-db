@@ -4,7 +4,8 @@ import { checkOf } from "../migrator/check.ts";
 import type { AfterEach, CheckReport } from "../migrator/check.ts";
 import type { MigrationFile } from "../migrator/file.ts";
 
-import { UP_WITHIN, serverIsUp, file, quick, slice } from "./migrator-database.ts";
+import { UP_WITHIN, serverIsUp, file, quick, slice, through } from "./migrator-database.ts";
+import type { Connect } from "./migrator-database.ts";
 
 /** What `check` says about files on an empty database, statement by statement. */
 
@@ -94,6 +95,22 @@ describe("check refuses", () => {
       ["2.sql"],
     );
     expect(refusals.map(({ file: name, statement }) => [name, statement])).toEqual([["1.sql", 1]]);
+  });
+
+  test("a table of another engine that a file from before it made, at the next structure change", async () => {
+    const { refusals } = await checked(
+      [
+        file("1.sql", "CREATE TABLE c (id int) ENGINE = MyISAM"),
+        file(
+          "2.sql",
+          "INSERT INTO c VALUES (1)",
+          "CREATE TABLE d (id int NOT NULL, PRIMARY KEY (id))",
+        ),
+      ],
+      ["1.sql"],
+    );
+    expect(refusals).toMatchObject([{ file: "2.sql", statement: 2 }]);
+    expect(refusals[0]?.text).toContain("table c has the engine MyISAM");
   });
 
   test("a demand that MySQL cannot meet, whatever it can do without it", async () => {
@@ -295,4 +312,178 @@ describe("check asks for an empty database", () => {
       expect(await checkOf(options, quick()).catch(String)).toContain(`has ${what}`);
     });
   }
+});
+
+/**
+ * A statement whose reader misses a table it changes: what the runner sends as
+ * `ALTER TABLE a ADD COLUMN c` changes `b` as well. A cut-off in that stretch
+ * would compare every table and need a person, which only a reading of `b`
+ * shows, at whichever comes first of three.
+ */
+const MISSED = [
+  "CREATE TABLE a (id int NOT NULL, PRIMARY KEY (id))",
+  "CREATE TABLE b (id int NOT NULL, PRIMARY KEY (id))",
+  "ALTER TABLE a ADD COLUMN c int NULL",
+  "ALTER TABLE a ADD COLUMN d int NULL",
+];
+
+const missing = (connect: Connect): Connect =>
+  through(connect, async (sql, ask, connection) => {
+    const answer = await ask();
+    if (sql.startsWith(MISSED[2] ?? "")) {
+      await connection.query({ sql: "ALTER TABLE b ADD COLUMN z int NULL" });
+    }
+    return answer;
+  });
+
+async function missed(
+  files: readonly MigrationFile[],
+  unchecked: readonly string[] = [],
+): Promise<CheckReport> {
+  await using database = await slice();
+  return await checkOf({ connect: missing(database.connect), files, unchecked }, quick());
+}
+
+const unnamed = (seen: number): string =>
+  `From this statement up to statement ${seen} of 1.sql, where it was seen, the table b changed, and no statement names it.`;
+
+describe("check refuses a table that changed though no statement named it", () => {
+  test("where a later statement touches it, once", async () => {
+    const { refusals } = await missed([
+      file(
+        "1.sql",
+        ...MISSED,
+        "ALTER TABLE b ADD COLUMN e int NULL",
+        "ALTER TABLE b ADD COLUMN f int NULL",
+      ),
+    ]);
+    expect(refusals).toMatchObject([{ file: "1.sql", statement: 3 }]);
+    expect(refusals[0]?.text).toStartWith(unnamed(5));
+  });
+
+  test("at the end", async () => {
+    const { refusals } = await missed([file("1.sql", ...MISSED, "INSERT INTO a (id) VALUES (1)")]);
+    expect(refusals).toMatchObject([{ file: "1.sql", statement: 3 }]);
+    expect(refusals[0]?.text).toStartWith(unnamed(5));
+  });
+
+  test("before a file from before check, which may change any table", async () => {
+    const { refusals } = await missed(
+      [file("1.sql", ...MISSED), file("2.sql", "CREATE TABLE u (id int)")],
+      ["2.sql"],
+    );
+    expect(refusals).toMatchObject([{ file: "1.sql", statement: 3 }]);
+    expect(refusals[0]?.text).toStartWith(unnamed(4));
+  });
+});
+
+describe("check refuses a file that changes the runner's record", () => {
+  const ALTERED = "ALTER TABLE migration_statement ADD COLUMN zz int NULL";
+
+  test("after a file from before check", async () => {
+    const { refusals } = await checked(
+      [file("0.sql", "CREATE TABLE a (id int NOT NULL, PRIMARY KEY (id))"), file("1.sql", ALTERED)],
+      ["0.sql"],
+    );
+    expect(refusals).toMatchObject([{ file: "1.sql", statement: 1 }]);
+    expect(refusals[0]?.text).toContain("the runner's own record");
+  });
+
+  test("in a file of its own, at that statement alone", async () => {
+    const { refusals } = await checked([
+      file("1.sql", "CREATE TABLE a (id int NOT NULL, PRIMARY KEY (id))", ALTERED),
+    ]);
+    expect(refusals).toMatchObject([{ file: "1.sql", statement: 2 }]);
+    expect(refusals[0]?.text).toContain("the runner's own record");
+  });
+});
+
+test("check refuses a change nobody named that it saw before a lost connection", async () => {
+  await using database = await slice();
+  let cs = 0;
+  let isAfterMiss = false;
+  let isKilled = false;
+  const connect = through(missing(database.connect), async (sql, ask, connection) => {
+    if (sql.startsWith(MISSED[2] ?? "")) isAfterMiss = true;
+    // The runner's own reading asks for c first, and the check's own second.
+    if (isAfterMiss && sql === "SHOW CREATE TABLE `c`" && (cs += 1) === 2) {
+      isKilled = true;
+      await database.ask(`KILL ${connection.threadId}`);
+    }
+    return await ask();
+  });
+  const files = [
+    file(
+      "1.sql",
+      "CREATE TABLE a (id int NOT NULL, PRIMARY KEY (id))",
+      "CREATE TABLE c (id int NOT NULL, PRIMARY KEY (id))",
+      "CREATE TABLE b (id int NOT NULL, PRIMARY KEY (id))",
+      MISSED[2] ?? "",
+      "ALTER TABLE b ADD CONSTRAINT f FOREIGN KEY (id) REFERENCES c (id)",
+    ),
+  ];
+  const { refusals } = await checkOf({ connect, files, unchecked: [] }, quick());
+  expect({ isKilled, refusals }).toMatchObject({
+    isKilled: true,
+    refusals: [{ file: "1.sql", statement: 4 }],
+  });
+  expect(refusals[0]?.text).toStartWith(unnamed(5));
+});
+
+test("check takes a statement it settled after a lost connection for what it did", async () => {
+  await using database = await slice();
+  let deaths = 1;
+  const connect = through(database.connect, async (sql, ask, connection) => {
+    const answer = await ask();
+    if (sql.startsWith(MISSED[2] ?? "") && deaths > 0) {
+      deaths -= 1;
+      await database.ask(`KILL ${connection.threadId}`);
+    }
+    return answer;
+  });
+  const files = [file("1.sql", ...MISSED)];
+  const report = await checkOf({ connect, files, unchecked: [] }, quick());
+  expect({ deaths, report }).toEqual({ deaths: 0, report: { refusals: [], copies: [] } });
+});
+
+/** Tables tied to one table that every other references, and many statements. */
+const CHILDREN = 12;
+const ALTERS_EACH = 4;
+
+test("check reads again what each statement touches, and every table only at the edges", async () => {
+  const statements = ["CREATE TABLE hub (id int NOT NULL, PRIMARY KEY (id))"];
+  // The tables each statement touches: those it names, and those a foreign key ties to them.
+  const touched = [1];
+  for (let child = 1; child <= CHILDREN; child += 1) {
+    statements.push(
+      `CREATE TABLE c${child} (id int NOT NULL, h int NULL, PRIMARY KEY (id), CONSTRAINT f${child} FOREIGN KEY (h) REFERENCES hub (id))`,
+    );
+    touched.push(1 + child);
+  }
+  for (let round = 1; round <= ALTERS_EACH; round += 1) {
+    for (let child = 1; child <= CHILDREN; child += 1) {
+      statements.push(`ALTER TABLE c${child} ADD COLUMN x${round} int NULL`);
+      touched.push(2);
+    }
+  }
+  statements.push("ALTER TABLE hub ADD COLUMN y int NULL");
+  touched.push(1 + CHILDREN);
+
+  await using database = await slice();
+  let reads = 0;
+  const connect = through(database.connect, async (sql, ask) => {
+    if (sql.startsWith("SHOW CREATE TABLE")) reads += 1;
+    return await ask();
+  });
+  const report = await checkOf(
+    { connect, files: [file("1.sql", ...statements)], unchecked: [] },
+    quick(),
+  );
+  expect(report.refusals).toEqual([]);
+
+  const all = touched.reduce((sum, count) => sum + count, 0);
+  const tables = 1 + CHILDREN;
+  // The check: twice what a statement touches, and every table at the end. The
+  // runner: what the statement before touched, and what this one does.
+  expect(reads).toBeLessThanOrEqual(2 * all + tables + 2 * all);
 });

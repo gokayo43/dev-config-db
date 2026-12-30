@@ -1,7 +1,8 @@
 import { sessionValues } from "./file.ts";
 import type { Unit } from "./file.ts";
-import { tokensOf } from "./lexer.ts";
-import { tablesOf } from "./structure.ts";
+import { nameIn, tokensOf } from "./lexer.ts";
+import { RECORD } from "./record.ts";
+import { isSameName, tablesOf } from "./structure.ts";
 import type { Clause, Structure, What } from "./structure.ts";
 
 /** What `check` refuses in a statement by its text alone. Each answer says what is wrong and what to write. */
@@ -12,6 +13,8 @@ const NAMED: { readonly [Kind in What]: string } = {
   "foreign key": "ADD CONSTRAINT `name` FOREIGN KEY (…) REFERENCES …",
   check: "ADD CONSTRAINT `name` CHECK (…)",
 };
+
+const OWN_RECORD = `It names ${RECORD}, the table that holds the runner's own record of what ran. Only the runner writes it or changes it. Leave it out of every file.`;
 
 export const NO_DATABASE =
   "It names a database in front of a table, and the runner knows only the database of its connection. Leave the database out.";
@@ -48,6 +51,11 @@ function refusedSession(text: string): readonly string[] {
 }
 
 export function refusedByText(unit: Unit): readonly string[] {
+  const namesRecord = tokensOf(unit.text).some((token) => isSameName(nameIn(token) ?? "", RECORD));
+  return [...refusedByKind(unit), ...(namesRecord ? [OWN_RECORD] : [])];
+}
+
+function refusedByKind(unit: Unit): readonly string[] {
   switch (unit.kind) {
     case "structure":
       return refusedStructure(unit.structure);
