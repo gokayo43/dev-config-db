@@ -11,10 +11,11 @@ const OWN_ACTION = /^gokayo43\/dev-config-db\/\.github\/actions\/[\w-]+@([0-9a-f
 
 /**
  * The actions of dev-config's this wrapper runs itself, in its database job: the
- * install that takes the consumer's key, and the build that runs before the
- * migrator where the consumer asks for one.
+ * history a pull request brings on a machine of GitHub's, the Bun every later
+ * step runs, the install that takes the consumer's key, and the build that runs
+ * before the migrator where the consumer asks for one.
  */
-const UPSTREAM_ACTIONS = ["install", "build"];
+const UPSTREAM_ACTIONS = ["change-history", "bun", "install", "build"];
 
 function upstreamAction(name: string): RegExp {
   return new RegExp(`^gokayo43/dev-config/\\.github/actions/${name}@([0-9a-f]{40})$`, "u");
@@ -645,17 +646,18 @@ function pinsOf(read: Read, action: RegExp): string[] {
 }
 
 /**
- * The database job's install and build are dev-config's own actions, and this
- * is what makes that a fact rather than a claim three pages repeat.
+ * The database job's history, Bun, install and build are dev-config's own
+ * actions, and this is what makes that a fact rather than a claim three pages
+ * repeat.
  *
  * Every other pin in this file is either one of this repo's own commits, which
  * the two checks below grade, or a third party's, which Renovate moves and a
- * reviewer reads. These two are neither: they are dev-config's, and the whole
+ * reviewer reads. These four are neither: they are dev-config's, and the whole
  * reason they are here is that the static job runs the same actions at the same
- * commit — one key, one install, one build, both jobs. A pin that drifts off
- * theirs is two installs again, with the difference invisible until a
- * consumer's key works in one job and not the other, or a build that passes one
- * job fails the other.
+ * commit — one history, one Bun, one key, one install, one build, both jobs.
+ * A pin that drifts off theirs is two installs again, with the difference
+ * invisible until a consumer's key works in one job and not the other, or a
+ * build that passes one job fails the other.
  *
  * The oracle is the dev-config this repo installs, which is the commit both
  * workflows call: their own `check.yml` pins the actions their jobs use, so the

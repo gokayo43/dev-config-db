@@ -92,6 +92,9 @@ on:
       test-suite-evidence:
         type: string
         default: ""
+      suite-images-from:
+        type: string
+        default: ""
       database:
         description: >-
           `external` runs this workflow's own database job — the repo's
@@ -197,7 +200,7 @@ permissions:
 
 jobs:
   static:
-    uses: gokayo43/dev-config/.github/workflows/check.yml@17e680bfd8b48fab2d52ab78813539545ae311da # v0.90.4
+    uses: gokayo43/dev-config/.github/workflows/check.yml@eeca185de960466fba53c1b301269f5b6634cedd # v0.116.1
     with:
       build: ${{ inputs.build }}
       build-cache: ${{ inputs['build-cache'] }}
@@ -219,6 +222,7 @@ jobs:
       operations-timed-otherwise: ${{ inputs['operations-timed-otherwise'] }}
       test-network: ${{ inputs['test-network'] }}
       test-suite-evidence: ${{ inputs['test-suite-evidence'] }}
+      suite-images-from: ${{ inputs['suite-images-from'] }}
       # Handed on rather than answered here, which it was not always: while
       # dev-config's `database` was a boolean meaning "run our Postgres job",
       # this workflow had to answer it with a literal `false` and keep an input
@@ -398,20 +402,17 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The upgrade gate replays the base ref's migrations, which are in the
-          # history — and this job cannot fetch them later, because it holds no
-          # credentials and every repo here is private. Unconditional rather
-          # than keyed to the input, which is dev-config's own reasoning for the
-          # same line: an expression that has to produce 0 rides on how GitHub
-          # casts it, and the failure mode of getting that wrong is a gate that
-          # reports nothing rather than one that says so. The static job already
-          # pays for the same history in the same run.
-          fetch-depth: 0
+          # The static job's expression, for its reason: the upgrade gate replays the
+          # base ref's migrations out of the history.
+          fetch-depth: ${{ github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner) && 2 || 0 }}
           # Nothing in this job pushes, and it installs and runs the repo's own
           # dependencies in the same workspace the token would sit in.
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - if: github.event_name == 'pull_request' && inputs.runner && !contains(fromJSON('["self-hosted","linux","x64"]'), inputs.runner)
+        uses: gokayo43/dev-config/.github/actions/change-history@3625a627733003bcc51c1ef81fa530dbe84b1048 # v0.107.0
+
+      - uses: gokayo43/dev-config/.github/actions/bun@85a673e47bff5a82367ddad9cbdb8dede5f22ad1 # v0.115.0
 
       # What the gate steps below are handed, read here and nowhere else,
       # because here is the last moment in this job at which no line of the
@@ -491,7 +492,7 @@ jobs:
       # their host-key lookup is made with, the second is where GitHub publishes
       # those keys, and neither is a fact a consumer of this workflow has an
       # answer to.
-      - uses: gokayo43/dev-config/.github/actions/install@13af7a936b9c57c2a7f5ee7c3dc6b3471594db14 # v0.90.3
+      - uses: gokayo43/dev-config/.github/actions/install@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
           git-ssh-key: ${{ secrets['git-ssh-key'] }}
 
@@ -501,7 +502,7 @@ jobs:
       # build has run. Without it such a repo is refused for declaring no
       # migrations, which is a false answer to the question this gate asks.
       - if: inputs.build
-        uses: gokayo43/dev-config/.github/actions/build@13af7a936b9c57c2a7f5ee7c3dc6b3471594db14 # v0.90.3
+        uses: gokayo43/dev-config/.github/actions/build@2cefee1f274870e1501b4a84f1beb0ab5735d7e9 # v0.106.0
         with:
           cache: ${{ inputs['build-cache'] }}
 
@@ -673,23 +674,26 @@ jobs:
       # having — the schema a run never got to compare, the output of an app
       # that never answered.
       # Reproducing any of them by re-running with more printing is the shape of
-      # debugging every diagnostic here exists to avoid, so the files leave the
-      # run whatever happened to it.
+      # debugging every diagnostic here exists to avoid, so the files leave
+      # every run that did not succeed.
       #
-      # `always()` and not `!cancelled()`, which is the same sentence with a
-      # hole in it: the runner sets the job's status to Cancelled when the JOB
-      # is cancelled — and a job that hit its own `timeout-minutes` above is
-      # cancelled — so `cancelled()` is true and the step is skipped. That is
-      # precisely the run whose evidence is worth most: an app that never came
-      # up, or a probe that wedged, spending the budget and then losing
-      # everything it wrote. `always()` is the literal true this needs.
+      # A green run publishes nothing: nobody reads its files, they count
+      # against the account's artifact storage, and once that is full a refused
+      # upload would turn the green run red.
+      #
+      # `!success()` and not `failure()`, which has a hole in it: the runner
+      # sets the job's status to Cancelled when the JOB is cancelled — and a
+      # job that hit its own `timeout-minutes` above is cancelled — so
+      # `failure()` is false and the step is skipped. That is precisely the run
+      # whose evidence is worth most: an app that never came up, or a probe
+      # that wedged, spending the budget and then losing everything it wrote.
       #
       # server.log is copied while the app still holds it open: nothing ends the
       # app before this step, and the runner reaps it at the end of the job.
       # Read its tail as possibly torn. The boot step's own annotation, not this
       # file, is what says an app failed to start.
       - name: Publish what this job built and read
-        if: ${{ always() }}
+        if: ${{ !success() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           # The one place this name is defaulted, so that a caller passing an
@@ -703,3 +707,5 @@ jobs:
             ${{ runner.temp }}/database-server.log
           # Each of these is written by a step that may not have been reached.
           if-no-files-found: ignore
+          # GitHub counts every hour a file is stored against the account's month.
+          retention-days: 3
