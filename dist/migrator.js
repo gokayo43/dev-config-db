@@ -1021,39 +1021,6 @@ function migrationFile(name, sql) {
 		throw new Error(`${name} cannot be read: ${why}`, { cause: error });
 	}
 }
-// migrator/rules.ts
-/** What `check` refuses in a statement by its text alone. Each answer says what is wrong and what to write. */
-const NAMED = {
-	column: "ADD COLUMN `name` …",
-	key: "ADD INDEX `name` (…) or ADD CONSTRAINT `name` UNIQUE (…)",
-	"foreign key": "ADD CONSTRAINT `name` FOREIGN KEY (…) REFERENCES …",
-	check: "ADD CONSTRAINT `name` CHECK (…)"
-};
-const NO_DATABASE = "It names a database in front of a table, and the runner knows only the database of its connection. Leave the database out.";
-function refusedClause(clause) {
-	if (clause.does !== "unnamed") return [];
-	return [`It adds ${clause.what === "foreign key" ? "a foreign key" : clause.what === "check" ? "a CHECK" : "an index or unique key"} without a name, so MySQL makes one up that no later file can count on. Name it: ${NAMED[clause.what]}.`];
-}
-function refusedStructure(structure) {
-	const clauses = "clauses" in structure ? structure.clauses : [];
-	return [
-		..."isConditional" in structure && structure.isConditional ? ["IF EXISTS and IF NOT EXISTS hide that a database differs from what this file expects. Leave them out, so that MySQL refuses the statement there."] : [],
-		...tablesOf(structure).some(({ isQualified }) => isQualified) ? [NO_DATABASE] : [],
-		...clauses.flatMap(refusedClause)
-	];
-}
-function refusedSession(text) {
-	return (sessionValues(tokensOf(text)) ?? []).some((value) => /^['"]?(?:DEFAULT|SYSTEM)['"]?$/iu.test(value.text)) ? ["It takes the value from the server, which may be another one on another server. Write the value itself, such as '+00:00' or 1."] : [];
-}
-function refusedByText(unit) {
-	switch (unit.kind) {
-		case "structure": return refusedStructure(unit.structure);
-		case "session": return refusedSession(unit.text);
-		case "data": return [];
-		case "block": return ["A run that is cut off between LOCK TABLES and UNLOCK TABLES cannot go on by itself. Leave the lock out. Where rows that arrive during a copy matter, use two deploys: one whose program writes to both places, and one that copies and switches."];
-		case "other": return ["The runner cannot tell afterwards whether this statement happened, or it leaves something in the session that is gone when the run is cut off. Write it as INSERT, UPDATE, DELETE, CREATE TABLE, ALTER TABLE, DROP TABLE, RENAME TABLE, CREATE INDEX or DROP INDEX, without variables of the session. Only time_zone and foreign_key_checks may be SET, each to a value."];
-	}
-}
 function owes({ units }, rows) {
 	if (rows.some(({ number }) => number === 0)) return { is: "done" };
 	const byNumber = new Map(rows.map((row) => [row.number, row]));
@@ -1095,76 +1062,6 @@ function requireSameNames(files, finished) {
 	if (first === void 0 || finished.some((name) => names.has(name))) return;
 	throw new Error(`earlier says that ${first} has finished, and none of its names is the name of a file: the first of those is ${files[0]?.name ?? "missing, since there are no files"}. The runner tells files apart by their names, so it would run every one of them again. Let earlier answer the names as the files have them, equal to the letter and with their ending`);
 }
-// migrator/pace.ts
-const SECOND = 1e3;
-const MINUTE = 60 * SECOND;
-/** The longest the runner is silent while it pauses. */
-const LONGEST_SILENCE = 10 * SECOND;
-/** Half of what MySQL keeps a silent session, so that a pause is heard in time on a slow machine too. */
-const silenceFor = (idleSeconds) => Math.min(LONGEST_SILENCE, idleSeconds * SECOND / 2);
-const IDLE_SECONDS = 30;
-const PACE = {
-	now: Date.now,
-	sleep: async (length, signal) => {
-		try {
-			await setTimeout(length, void 0, { signal });
-		} catch (error) {
-			if (!signal.aborted) throw error;
-		}
-	},
-	lockSeconds: 10,
-	waitSeconds: 10,
-	idleSeconds: IDLE_SECONDS,
-	silence: silenceFor(IDLE_SECONDS),
-	pauses: [
-		20,
-		40,
-		80,
-		160,
-		300
-	].map((seconds) => seconds * SECOND),
-	patience: 15 * MINUTE
-};
-/** A wait that is handed in, which MySQL would cut without an error where it is too large. */
-function secondsIn(option, value, longest) {
-	if (value === void 0 || Number.isInteger(value) && value >= 1 && value <= longest) return value;
-	throw new Error(`${option} takes a whole number of seconds from 1 to ${longest}, and not ${value}`);
-}
-/** `pace` with the waits that are handed in, and a silence that keeps the session. */
-function pacedBy(pace, waits) {
-	const waitSeconds = secondsIn("waitSeconds", waits.waitSeconds, PACE.waitSeconds);
-	const idle = secondsIn("idleSeconds", waits.idleSeconds, PACE.idleSeconds) ?? pace.idleSeconds;
-	return {
-		...pace,
-		waitSeconds: waitSeconds ?? pace.waitSeconds,
-		idleSeconds: idle,
-		silence: silenceFor(idle)
-	};
-}
-/** One wait for one thing: the pauses it takes, counted from the first refusal. */
-var Patience = class {
-	#pace;
-	#pauses;
-	#since = null;
-	#turn = 0;
-	constructor(pace, pauses) {
-		this.#pace = pace;
-		this.#pauses = pauses;
-	}
-	/** How long to pause before the next try, or nothing where it has lasted long enough. */
-	next() {
-		const now = this.#pace.now();
-		this.#since ??= now;
-		if (now - this.#since >= this.#pace.patience) return void 0;
-		const pause = this.#pauses[Math.min(this.#turn, this.#pauses.length - 1)];
-		this.#turn += 1;
-		return pause;
-	}
-	reset() {
-		this.#since = null;
-		this.#turn = 0;
-	}
-};
 // migrator/record.ts
 /** The runner's own table, in the database it changes. */
 const RECORD = "migration_statement";
@@ -1304,6 +1201,113 @@ const byHand = {
 	happened: (file, { number, hash }) => `UPDATE \`${RECORD}\` SET \`finished\` = ${NOW}, \`hash\` = '${hash}' WHERE \`file\` = ${quoted(file)} AND \`number\` = ${number};`,
 	didNotHappen: (file, number) => `DELETE FROM \`${RECORD}\` WHERE \`file\` = ${quoted(file)} AND \`number\` = ${number};`,
 	done: (file) => `INSERT INTO \`${RECORD}\` (\`file\`, \`number\`, \`hash\`, \`attempts\`, \`started\`, \`finished\`) VALUES (${quoted(file)}, 0, '', 1, ${NOW}, ${NOW});`
+};
+// migrator/rules.ts
+/** What `check` refuses in a statement by its text alone. Each answer says what is wrong and what to write. */
+const NAMED = {
+	column: "ADD COLUMN `name` …",
+	key: "ADD INDEX `name` (…) or ADD CONSTRAINT `name` UNIQUE (…)",
+	"foreign key": "ADD CONSTRAINT `name` FOREIGN KEY (…) REFERENCES …",
+	check: "ADD CONSTRAINT `name` CHECK (…)"
+};
+const OWN_RECORD = `It names ${RECORD}, the table that holds the runner's own record of what ran. Only the runner writes it or changes it. Leave it out of every file.`;
+const NO_DATABASE = "It names a database in front of a table, and the runner knows only the database of its connection. Leave the database out.";
+function refusedClause(clause) {
+	if (clause.does !== "unnamed") return [];
+	return [`It adds ${clause.what === "foreign key" ? "a foreign key" : clause.what === "check" ? "a CHECK" : "an index or unique key"} without a name, so MySQL makes one up that no later file can count on. Name it: ${NAMED[clause.what]}.`];
+}
+function refusedStructure(structure) {
+	const clauses = "clauses" in structure ? structure.clauses : [];
+	return [
+		..."isConditional" in structure && structure.isConditional ? ["IF EXISTS and IF NOT EXISTS hide that a database differs from what this file expects. Leave them out, so that MySQL refuses the statement there."] : [],
+		...tablesOf(structure).some(({ isQualified }) => isQualified) ? [NO_DATABASE] : [],
+		...clauses.flatMap(refusedClause)
+	];
+}
+function refusedSession(text) {
+	return (sessionValues(tokensOf(text)) ?? []).some((value) => /^['"]?(?:DEFAULT|SYSTEM)['"]?$/iu.test(value.text)) ? ["It takes the value from the server, which may be another one on another server. Write the value itself, such as '+00:00' or 1."] : [];
+}
+function refusedByText(unit) {
+	const namesRecord = tokensOf(unit.text).some((token) => isSameName(nameIn(token) ?? "", RECORD));
+	return [...refusedByKind(unit), ...namesRecord ? [OWN_RECORD] : []];
+}
+function refusedByKind(unit) {
+	switch (unit.kind) {
+		case "structure": return refusedStructure(unit.structure);
+		case "session": return refusedSession(unit.text);
+		case "data": return [];
+		case "block": return ["A run that is cut off between LOCK TABLES and UNLOCK TABLES cannot go on by itself. Leave the lock out. Where rows that arrive during a copy matter, use two deploys: one whose program writes to both places, and one that copies and switches."];
+		case "other": return ["The runner cannot tell afterwards whether this statement happened, or it leaves something in the session that is gone when the run is cut off. Write it as INSERT, UPDATE, DELETE, CREATE TABLE, ALTER TABLE, DROP TABLE, RENAME TABLE, CREATE INDEX or DROP INDEX, without variables of the session. Only time_zone and foreign_key_checks may be SET, each to a value."];
+	}
+}
+// migrator/pace.ts
+const SECOND = 1e3;
+const MINUTE = 60 * SECOND;
+const PACE = {
+	now: Date.now,
+	sleep: async (length, signal) => {
+		try {
+			await setTimeout(length, void 0, { signal });
+		} catch (error) {
+			if (!signal.aborted) throw error;
+		}
+	},
+	lockSeconds: 10,
+	waitSeconds: 10,
+	idleSeconds: 30,
+	pauses: [
+		20,
+		40,
+		80,
+		160,
+		300
+	].map((seconds) => seconds * SECOND),
+	patience: 15 * MINUTE
+};
+/** A wait that is handed in, which MySQL would cut without an error where it is too large. */
+function secondsIn(option, value, longest) {
+	if (value === void 0 || Number.isInteger(value) && value >= 1 && value <= longest) return value;
+	throw new Error(`${option} takes a whole number of seconds from 1 to ${longest}, and not ${value}`);
+}
+/** `pace` with the waits that are handed in. */
+function pacedBy(pace, waits) {
+	const waitSeconds = secondsIn("waitSeconds", waits.waitSeconds, PACE.waitSeconds);
+	const idleSeconds = secondsIn("idleSeconds", waits.idleSeconds, PACE.idleSeconds);
+	return {
+		...pace,
+		waitSeconds: waitSeconds ?? pace.waitSeconds,
+		idleSeconds: idleSeconds ?? pace.idleSeconds
+	};
+}
+/**
+* The longest the runner is silent while it pauses: ten seconds, and half of
+* what MySQL keeps a silent session where that is shorter, so that a pause on
+* a slow machine is heard in time too.
+*/
+const silenceOf = ({ idleSeconds }) => Math.min(10 * SECOND, idleSeconds * SECOND / 2);
+/** One wait for one thing: the pauses it takes, counted from the first refusal. */
+var Patience = class {
+	#pace;
+	#pauses;
+	#since = null;
+	#turn = 0;
+	constructor(pace, pauses) {
+		this.#pace = pace;
+		this.#pauses = pauses;
+	}
+	/** How long to pause before the next try, or nothing where it has lasted long enough. */
+	next() {
+		const now = this.#pace.now();
+		this.#since ??= now;
+		if (now - this.#since >= this.#pace.patience) return void 0;
+		const pause = this.#pauses[Math.min(this.#turn, this.#pauses.length - 1)];
+		this.#turn += 1;
+		return pause;
+	}
+	reset() {
+		this.#since = null;
+		this.#turn = 0;
+	}
 };
 // migrator/repaired.ts
 /** What stands in the printed line until somebody writes the reason there. */
@@ -1703,15 +1707,20 @@ async function read$1(db, name) {
 		throw error;
 	}
 }
-/** Reads `names` into `tables`, and answers those whose definition is not what `tables` held, a table that came or went included. */
+/**
+* Reads `names` into `tables`, and answers those whose definition is not what
+* `tables` held, a table that came or went included. `tables` takes over the
+* reading only once every table of it is read, so that a connection lost
+* midway leaves what changed to be found by the next reading.
+*/
 async function readInto(db, tables, names) {
+	const fresh = /* @__PURE__ */ new Map();
+	for (const name of names) fresh.set(name, await read$1(db, name));
 	const changed = [];
-	for (const name of names) {
-		const was = tables.get(name)?.hash;
-		const table = await read$1(db, name);
+	for (const [name, table] of fresh) {
+		if (table?.hash !== tables.get(name)?.hash) changed.push(name);
 		if (table === void 0) tables.delete(name);
 		else tables.set(name, table);
-		if (table?.hash !== was) changed.push(name);
 	}
 	return changed;
 }
@@ -2071,8 +2080,9 @@ var Turn = class {
 	/** Pauses without being silent for as long as MySQL would end the session, and the lock with it. */
 	async #rest(length) {
 		const { pace, signal } = this.#job;
-		for (let left = length; left > 0 && !signal.aborted; left -= pace.silence) {
-			await pace.sleep(Math.min(left, pace.silence), signal);
+		const silence = silenceOf(pace);
+		for (let left = length; left > 0 && !signal.aborted; left -= silence) {
+			await pace.sleep(Math.min(left, silence), signal);
 			await this.#db.run("SELECT 1");
 		}
 	}
@@ -2268,13 +2278,18 @@ var CheckReading = class {
 		if (this.#isStale || structure.does === "unknown") {
 			await this.#readEvery(db, since, this.#isStale ? null : at);
 			this.#isStale = false;
-			this.#after = structure.does === "unknown" ? null : touchedBy(structure, this.#tables);
+			this.#after = structure.does === "unknown" ? null : this.#touchedBy(structure);
 			return;
 		}
-		const touched = touchedBy(structure, this.#tables);
+		const touched = this.#touchedBy(structure);
 		this.#tell(at, await readAgain(db, this.#tables, touched));
 		for (const name of touched) this.#since.set(name, since);
 		this.#after = touched;
+	}
+	/** The runner's own table is no table of the files, as `tableNames` has it too. */
+	#touchedBy(structure) {
+		const touched = touchedBy(structure, this.#tables);
+		return new Set([...touched].filter((name) => !isSameName(name, RECORD)));
 	}
 	/** After a judged structure statement: every table as that statement left it. */
 	async after(db) {
