@@ -296,6 +296,7 @@ text that says what to write instead. It refuses:
 | An index, unique key, foreign key or `CHECK` without a name                                                  | MySQL makes a name up that no later file can count on.                                                            |
 | A statement MySQL refuses                                                                                    | It would be refused on every database. The check ends there.                                                      |
 | A table that changed though no statement since it was last read names it                                     | Only a fault of the migrator's reader does that. The refusal names the stretch a cut-off run would ask about.     |
+| The runner's own table `migration_statement`, in any statement                                               | Only the runner writes it and changes it. A file that does takes away what a cut-off run goes on from.            |
 | What `afterEach` answers with a text                                                                         | It is the program's own question about the database, asked after every statement of a file not in `unchecked`.    |
 
 Files in `unchecked` run and are refused nothing.

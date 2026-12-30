@@ -377,6 +377,59 @@ describe("check refuses a table that changed though no statement named it", () =
   });
 });
 
+describe("check refuses a file that changes the runner's record", () => {
+  const ALTERED = "ALTER TABLE migration_statement ADD COLUMN zz int NULL";
+
+  test("after a file from before check", async () => {
+    const { refusals } = await checked(
+      [file("0.sql", "CREATE TABLE a (id int NOT NULL, PRIMARY KEY (id))"), file("1.sql", ALTERED)],
+      ["0.sql"],
+    );
+    expect(refusals).toMatchObject([{ file: "1.sql", statement: 1 }]);
+    expect(refusals[0]?.text).toContain("the runner's own record");
+  });
+
+  test("in a file of its own, at that statement alone", async () => {
+    const { refusals } = await checked([
+      file("1.sql", "CREATE TABLE a (id int NOT NULL, PRIMARY KEY (id))", ALTERED),
+    ]);
+    expect(refusals).toMatchObject([{ file: "1.sql", statement: 2 }]);
+    expect(refusals[0]?.text).toContain("the runner's own record");
+  });
+});
+
+test("check refuses a change nobody named that it saw before a lost connection", async () => {
+  await using database = await slice();
+  let cs = 0;
+  let isAfterMiss = false;
+  let isKilled = false;
+  const connect = through(missing(database.connect), async (sql, ask, connection) => {
+    if (sql.startsWith(MISSED[2] ?? "")) isAfterMiss = true;
+    // The runner's own reading asks for c first, and the check's own second.
+    if (isAfterMiss && sql === "SHOW CREATE TABLE `c`" && (cs += 1) === 2) {
+      isKilled = true;
+      await database.ask(`KILL ${connection.threadId}`);
+    }
+    return await ask();
+  });
+  const files = [
+    file(
+      "1.sql",
+      "CREATE TABLE a (id int NOT NULL, PRIMARY KEY (id))",
+      "CREATE TABLE c (id int NOT NULL, PRIMARY KEY (id))",
+      "CREATE TABLE b (id int NOT NULL, PRIMARY KEY (id))",
+      MISSED[2] ?? "",
+      "ALTER TABLE b ADD CONSTRAINT f FOREIGN KEY (id) REFERENCES c (id)",
+    ),
+  ];
+  const { refusals } = await checkOf({ connect, files, unchecked: [] }, quick());
+  expect({ isKilled, refusals }).toMatchObject({
+    isKilled: true,
+    refusals: [{ file: "1.sql", statement: 4 }],
+  });
+  expect(refusals[0]?.text).toStartWith(unnamed(5));
+});
+
 test("check takes a statement it settled after a lost connection for what it did", async () => {
   await using database = await slice();
   let deaths = 1;

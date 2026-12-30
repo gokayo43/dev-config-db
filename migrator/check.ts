@@ -11,6 +11,7 @@ import { NO_DATABASE, refusedByText } from "./rules.ts";
 import { runFiles } from "./run.ts";
 import { settle, touchedBy } from "./settle.ts";
 import type { Reading, Verdict } from "./settle.ts";
+import { RECORD } from "./record.ts";
 import { isSameName } from "./structure.ts";
 import type { Structure } from "./structure.ts";
 import { holdings, readAgain, tableNames } from "./tables.ts";
@@ -151,13 +152,19 @@ class CheckReading {
     if (this.#isStale || structure.does === "unknown") {
       await this.#readEvery(db, since, this.#isStale ? null : at);
       this.#isStale = false;
-      this.#after = structure.does === "unknown" ? null : touchedBy(structure, this.#tables);
+      this.#after = structure.does === "unknown" ? null : this.#touchedBy(structure);
       return;
     }
-    const touched = touchedBy(structure, this.#tables);
+    const touched = this.#touchedBy(structure);
     this.#tell(at, await readAgain(db, this.#tables, touched));
     for (const name of touched) this.#since.set(name, since);
     this.#after = touched;
+  }
+
+  /** The runner's own table is no table of the files, as `tableNames` has it too. */
+  #touchedBy(structure: Structure): ReadonlySet<string> {
+    const touched = touchedBy(structure, this.#tables);
+    return new Set([...touched].filter((name) => !isSameName(name, RECORD)));
   }
 
   /** After a judged structure statement: every table as that statement left it. */
